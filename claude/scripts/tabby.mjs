@@ -2,8 +2,12 @@
 //   node tabby.mjs open --group <g> --name <n> --dir <folder> --file <launch.ps1|launch.sh> [--app claude|codex|shell] [--port 9222]
 //   node tabby.mjs open --group <g> --name <n> --dir <folder> [--run "<command>"] [--parent <p>] [--focus] [--port 9222]
 //   (opens in the background: the user stays on their tab; --focus switches them to the new one)
+//   node tabby.mjs open --name <n> --dir <folder> [--run "<command>"] (--after | --before) <tab> [--focus] [--port 9222]
+//   (the new tab goes right after or before that tab, in its group; a --group given too must be that tab's group)
 //   node tabby.mjs list [--port 9222]
 //   node tabby.mjs move --tab <number|title> (--group <g> [--parent <p>] | --none) [--port 9222]
+//   node tabby.mjs move --tab <number|title> (--before | --after) <number|title> [--port 9222]   (right before or after that
+//   tab, in its group, as a drop in the side bar does)
 //   node tabby.mjs move --tab <number|title> --window <n|new> [--port 9222]   (the running tab, with its group, to window n,
 //   oldest first; a title is found in any window)
 // Prints one JSON line. Exit 2 when the port is closed (a launcher can fall back; nothing was opened), 1 on any other error
@@ -47,8 +51,24 @@ const evaluate = (expression) => new Promise((resolve) => {
   ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true } }));
 });
 
+// --tab, --before, --after: the 1-based number the side bar shows, or a title: exact first, then one unique
+// case-insensitive match. Runs inside Tabby (inTabby puts it there).
+function findTab (app, ref) {
+  const title = (t) => t.customTitle || t.title || '';
+  const number = /^\d+$/.test(ref);
+  let tab = number ? app.tabs[+ref - 1] : app.tabs.find((t) => title(t) === ref);
+  if (!tab && !number) {
+    const hits = app.tabs.filter((t) => title(t).toLowerCase().includes(String(ref).toLowerCase()));
+    if (hits.length > 1) throw new Error(`"${ref}" matches ${hits.length} tabs: ${hits.map(title).join(', ')}`);
+    tab = hits[0];
+  }
+  if (!tab) throw new Error(`no tab "${ref}"`);
+  return tab;
+}
+
 // Runs inside Tabby. Without the plugin, a tab's group is a tag set at open; a tab without one (Tabby reloaded) falls back to its colour.
 const inTabby = (fn, input) => `(async () => {
+  ${findTab}
   const { ɵgetLContext } = require('@angular/core');
   const core = require('tabby-core');
   const lv = ɵgetLContext(document.querySelector('app-root')).lView;
@@ -66,12 +86,26 @@ const inTabby = (fn, input) => `(async () => {
 
 const open = async (app, profiles, groupOf, o) => {
   const tg = window.__tabbyGroups;
+  // --after / --before: found first, so a bad name fails before a tab opens; the new tab takes that tab's group.
+  const nearRef = o.after ?? o.before;
+  let near = null;
+  if (nearRef) {
+    if (!(tg?.version >= 1 && tg.drop)) throw new Error('open --after/--before needs the tabby-groups Tabby plugin');
+    near = findTab(app, nearRef);
+    const g = tg.list().find((x) => x.id === near.__tg);
+    if (o.group && o.group !== g?.name && o.group !== g?.path) throw new Error(`"${nearRef}" is ${g ? `in group "${g.path}"` : 'in no group'}, not in "${o.group}"`);
+    o = { ...o, group: g?.path ?? null, parent: undefined };
+  }
+  // Right after or before that tab, as a side-bar drop puts it (pins and subgroups as there).
+  const place = (tab) => {
+    if (near && tab !== near && !tg.drop(tab, near, o.before ? 'before' : 'after')) throw new Error(`the tab opened, but could not go ${o.before ? 'before' : 'after'} "${nearRef}"`);
+  };
   // Group names are unique only among siblings: --parent picks the group of that name inside the parent (a name or a
   // path), made when missing; without it, --group is a name only one group has, or a path such as "tooling/maintainers".
   // A launch never moves a group that exists.
   const named = (g, ref) => g.name === ref || g.path === ref;
   const parentId = o.parent && tg?.version >= 1 ? tg.list().find((g) => named(g, o.parent))?.id : null;
-  const existing = tg?.version >= 1 ? tg.list().find((g) => o.parent ? g.name === o.group && !!parentId && g.parentId === parentId : named(g, o.group)) : null;
+  const existing = tg?.version >= 1 && o.group ? tg.list().find((g) => o.parent ? g.name === o.group && !!parentId && g.parentId === parentId : named(g, o.group)) : null;
   const parent = o.parent ? { parent: o.parent } : {};
   const note = o.parent && tg?.version >= 1 && !tg.list().some((g) => named(g, o.parent)) ? { warning: `parent group "${o.parent}" did not exist in this window, so it was created` } : {};
   const groupOfTab = (tab) => tg.list().find((x) => x.id === tab?.__tg);
@@ -88,12 +122,14 @@ const open = async (app, profiles, groupOf, o) => {
   if (!o.file) {
     if (!(tg?.version >= 1)) throw new Error('open without --file needs the tabby-groups Tabby plugin');
     // The plugin's open uses Tabby's default profile and types --run once the shell is ready.
-    const n = await tgOpen({ title: o.name, cwd: o.dir, run: o.run, group: o.group, ...parent });
-    const g = groupOfTab(app.tabs[n - 1]);
-    return { tab: o.name, group: o.group, parent: g?.parent ?? null, color: g?.color, index: n - 1, groupSize: g?.tabs.length, plugin: true, ...note };
+    const n = await tgOpen({ title: o.name, cwd: o.dir, run: o.run, group: o.group ?? undefined, ...parent });
+    const tab = app.tabs[n - 1];
+    place(tab);
+    const g = groupOfTab(tab);
+    return { tab: o.name, group: o.group, parent: g?.parent ?? null, color: g?.color, index: app.tabs.indexOf(tab), groupSize: g?.tabs.length, plugin: true, ...note };
   }
   const palette = ['#f2756a', '#8ef58a', '#fdffad', '#86b7f7', '#f48cf6', '#d7cff9']; // the tabby-groups plugin's palette
-  let h = 0; for (const c of o.group) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  let h = 0; for (const c of o.group ?? '') h = (h * 31 + c.charCodeAt(0)) >>> 0;
   // A new subgroup never takes its parent's colour, or the two panels melt into one.
   const parentColor = o.parent ? window.__tabbyGroups?.list().find((g) => g.name === o.parent || g.path === o.parent)?.color : null;
   const color = palette[h % palette.length] === parentColor ? palette[(h + 1) % palette.length] : palette[h % palette.length];
@@ -113,11 +149,12 @@ const open = async (app, profiles, groupOf, o) => {
     const shell = ps1
       ? { command: pwsh, args: ['-NoLogo'], run: `& '${o.file.replace(/'/g, "''")}'` }
       : { run: `. '${o.file.replace(/'/g, "'\\''")}'` };
-    const n = await tgOpen({ title: o.name, cwd: o.dir, ...shell, group: o.group, ...existing ? {} : { color }, ...parent });
+    const n = await tgOpen({ title: o.name, cwd: o.dir, ...shell, group: o.group ?? undefined, ...existing || !o.group ? {} : { color }, ...parent });
     const tab = app.tabs[n - 1];
     if (ownTitle) tab.setCustomTitle(''); // hand the title back to the app
+    place(tab);
     const g = groupOfTab(tab);
-    return { tab: o.name, group: o.group, parent: g.parent ?? null, color: g.color, index: app.tabs.indexOf(tab), groupSize: g.tabs.length, plugin: true, ...note };
+    return { tab: o.name, group: o.group, parent: g?.parent ?? null, color: g?.color, index: app.tabs.indexOf(tab), groupSize: g?.tabs.length, plugin: true, ...note };
   }
   if (!ps1) throw new Error('a launch script other than .ps1 needs the tabby-groups Tabby plugin');
   const profile = { type: 'local', name: o.name, options: { command: pwsh, args: ['-NoLogo', '-NoExit', '-File', o.file], cwd: o.dir, env: {} } };
@@ -139,7 +176,7 @@ const open = async (app, profiles, groupOf, o) => {
 const list = async (app, profiles, groupOf) =>
   window.__tabbyGroups?.version >= 1 ? { plugin: true, groups: window.__tabbyGroups.list() } : app.tabs.map((t, i) => ({ index: i, group: groupOf(t), title: t.customTitle || t.title, color: t.color }));
 
-// --tab is the 1-based number the side bar shows, or a title: exact first, then one unique case-insensitive match.
+// --tab (and --before / --after): see findTab.
 const move = async (app, profiles, groupOf, o) => {
   const tg = window.__tabbyGroups;
   if (!(tg?.version >= 1)) throw new Error('move needs the tabby-groups Tabby plugin');
@@ -153,21 +190,25 @@ const move = async (app, profiles, groupOf, o) => {
     if (!r.ok) throw new Error(r.why);
     return { tab: typeof tab === 'string' ? tab : title(tab), movedTo: r.window };
   }
-  let tab = /^\d+$/.test(o.tab) ? app.tabs[+o.tab - 1] : app.tabs.find((t) => title(t) === o.tab);
-  if (!tab && !/^\d+$/.test(o.tab)) {
-    const hits = app.tabs.filter((t) => title(t).toLowerCase().includes(o.tab.toLowerCase()));
-    if (hits.length > 1) throw new Error(`"${o.tab}" matches ${hits.length} tabs: ${hits.map(title).join(', ')}`);
-    tab = hits[0];
-  }
-  if (!tab) throw new Error(`no tab "${o.tab}"`);
-  if (o.none) tg.removeTab(tab);
+  const tab = findTab(app, o.tab);
+  const nearRef = o.before ?? o.after;
+  if (nearRef) {
+    // As a drop in the side bar: right before or after that tab, joining its group (pins and subgroups as there).
+    const near = findTab(app, nearRef);
+    if (near === tab) throw new Error('--tab and --before/--after name the same tab');
+    if (!tg.drop(tab, near, o.before ? 'before' : 'after')) throw new Error(`"${title(tab)}" cannot go there`);
+  } else if (o.none) tg.removeTab(tab);
   else tg.addTab(tab, o.group, o.parent ? { parent: o.parent } : {});
   return { tab: title(tab), group: tg.list().find((g) => g.id === tab.__tg)?.path ?? null, index: app.tabs.indexOf(tab) };
 };
 
-const input = { group: opt('group'), name: opt('name'), dir: opt('dir'), file: opt('file'), app: opt('app', 'shell'), run: opt('run'), parent: opt('parent'), tab: opt('tab'), none: flag('none'), window: opt('window'), focus: flag('focus') };
-if (cmd === 'open' && (!input.group || !input.name)) { console.error('tabby: open needs --group and --name'); process.exit(1); }
-if (cmd === 'move' && (!input.tab || (!input.group && !input.none && !input.window))) { console.error('tabby: move needs --tab and --group, --none or --window'); process.exit(1); }
+const input = { group: opt('group'), name: opt('name'), dir: opt('dir'), file: opt('file'), app: opt('app', 'shell'), run: opt('run'), parent: opt('parent'), tab: opt('tab'), none: flag('none'), window: opt('window'), focus: flag('focus'), before: opt('before'), after: opt('after') };
+if (input.before && input.after) { console.error('tabby: --before or --after, not both'); process.exit(1); }
+// One place per command: a mix would silently drop one of them.
+if (cmd === 'move' && [input.group, input.none, input.window, input.before ?? input.after].filter(Boolean).length > 1) { console.error('tabby: move takes one of --group, --none, --window, --before, --after'); process.exit(1); }
+if (cmd === 'open' && (input.before || input.after) && input.parent) { console.error('tabby: open --after/--before takes that tab\'s group; leave out --parent'); process.exit(1); }
+if (cmd === 'open' && (!input.name || (!input.group && !input.before && !input.after))) { console.error('tabby: open needs --name and --group (or --after/--before)'); process.exit(1); }
+if (cmd === 'move' && (!input.tab || (!input.group && !input.none && !input.window && !input.before && !input.after))) { console.error('tabby: move needs --tab and --group, --none, --window, --before or --after'); process.exit(1); }
 const r = await evaluate(inTabby({ open, list, move }[cmd], input));
 if (!r.result) unknown('DevTools error: ' + (r.error?.message ?? JSON.stringify(r)));
 if (r.result.exceptionDetails) {

@@ -828,6 +828,28 @@ await sleep(300);
   check('focus: true switches the user to the new tab', bg.focused, bg);
 }
 
+// tabby.mjs move --before and open --after (the CLI, as a launcher runs it): the tab lands beside the named one, in its group.
+{
+  const { execFileSync } = await import('node:child_process');
+  const cli = (...a) => execFileSync(process.execPath, [path.join(path.dirname(fileURLToPath(import.meta.url)), 'tabby.mjs'), ...a, '--port', port], { encoding: 'utf8' });
+  await run(`async () => { const tg = window.__tabbyGroups; await tg.open({ title: 'ord-a', group: 'ordg' }); await tg.open({ title: 'ord-b', group: 'ordg' }); await tg.open({ title: 'ord-loose' }) }`);
+  let ran = null;
+  try {
+    cli('move', '--tab', 'ord-loose', '--before', 'ord-a');
+    cli('open', '--name', 'ord-new', '--after', 'ord-a');
+  } catch (e) {
+    ran = String(e.stderr ?? e.message);
+  }
+  await sleep(1500);
+  const ord = await run(`() => {
+    const tabs = ${APP}.tabs.filter(t => (t.customTitle || t.title).startsWith('ord-'));
+    return { order: tabs.map(t => t.customTitle || t.title), groups: tabs.map(t => window.__tabbyGroups.list().find(g => g.id === t.__tg)?.name ?? null) };
+  }`);
+  check('tabby.mjs move --before and open --after put the tab beside the named one, in its group',
+    !ran && JSON.stringify(ord.order) === JSON.stringify(['ord-loose', 'ord-a', 'ord-new', 'ord-b']) && ord.groups.every((g) => g === 'ordg'), { ran, ...ord });
+  await run(`async () => { await window.__tabbyGroups.closeGroup('ordg') }`);
+}
+
 // Last: Tabby's tab menu is a native menu, which this script can neither see nor close.
 await rightClick(p.tab);
 s = await state();

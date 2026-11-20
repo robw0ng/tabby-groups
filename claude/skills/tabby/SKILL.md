@@ -31,6 +31,7 @@ node <plugin>/scripts/tabby.mjs open --group "<group>" --name "<tab title>" --di
 | --- | --- |
 | `--run "<command>"` | Typed into the new shell once it is ready, for example `claude`, `claude --resume <name>` or `npm test`. Leave it out for a plain shell. |
 | `--focus` | Switches the user to the new tab. Without it the tab opens in the background and the user stays where they are. |
+| `--after "<tab>"` or `--before "<tab>"` | Opens the tab right after or before that tab (a number or a title, as `--tab` below), in that tab's group. `--group` may then be left out; if given, it must be that tab's group. |
 | `--parent "<group>"` | Uses the subgroup called `--group` inside this group (a name or a path), made when missing; the parent is made too |
 | `--file <script>` | Runs a launch script once in a new shell (launchers use this). A `.ps1` script runs in PowerShell 7; any other script is sourced in the default profile's shell, for example zsh on macOS. |
 | `--app claude` | With `--file`: the app names its own tab |
@@ -45,9 +46,13 @@ With several Tabby windows, every script acts on the window whose tab runs you (
 node <plugin>/scripts/tabby.mjs move --tab <number|title> --group "<group>"
 node <plugin>/scripts/tabby.mjs move --tab <number|title> --none
 node <plugin>/scripts/tabby.mjs move --tab <number|title> --window <n|new>
+node <plugin>/scripts/tabby.mjs move --tab <number|title> --before <number|title>
+node <plugin>/scripts/tabby.mjs move --tab <number|title> --after <number|title>
 ```
 
 `--tab` is the number the side bar shows, or a title. A title matches exactly first, then as one unique case-insensitive part. `--none` takes the tab out of its group. To group several tabs, move each one into the same group.
+
+`--before` / `--after` put the tab right before or after the other tab, in that tab's group (it joins it, or leaves its own), as a drop in the side bar does: pinned tabs and subgroups keep their order rules there.
 
 `--window` moves the tab to Tabby window `n` (oldest window first) or to a new window, with its shell and any Claude still running, and with its group. A title is found in any window. JSON `movedTo` is the window number.
 
