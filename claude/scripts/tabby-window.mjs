@@ -20,6 +20,8 @@ export async function evaluateIn (page, expression) {
     await new Promise((resolve, reject) => { ws.addEventListener('open', resolve, { once: true }); ws.addEventListener('error', reject, { once: true }); });
     const reply = await new Promise((resolve) => {
       ws.addEventListener('message', (e) => resolve(JSON.parse(e.data)), { once: true });
+      // Tabby closed or reloaded the page meanwhile: no answer is coming.
+      ws.addEventListener('close', () => resolve({}), { once: true });
       ws.send(JSON.stringify({ id: 1, method: 'Runtime.evaluate', params: { expression, awaitPromise: true, returnByValue: true } }));
     });
     return reply.result?.result?.value;

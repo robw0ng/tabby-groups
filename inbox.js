@@ -51,16 +51,25 @@ function createInbox ({ app, isDisposed, queueRender = () => {} }) {
         }
     }
 
-    const typeIn = async (pane, text) => {
-        pane.__tgSaying = true
-        try {
-            // Text and Enter in one write reads as a paste to Claude Code, which then takes the Enter as a new line.
-            pane.sendInput(String(text).replace(/\r?\n/g, ' '))
-            await new Promise(r => setTimeout(r, 150))
-            pane.sendInput('\r')
-        } finally {
-            pane.__tgSaying = false
+    // One sender at a time per pane: each waits for the one before (text, pause, Enter), so two never interleave.
+    // __tgTypingIn counts the senders typing or queued, for the checks that hold back (a nudge, a slash command).
+    const typeIn = (pane, text) => {
+        pane.__tgTypingIn = (pane.__tgTypingIn || 0) + 1
+        const run = async () => {
+            pane.__tgSaying = true
+            try {
+                // Text and Enter in one write reads as a paste to Claude Code, which then takes the Enter as a new line.
+                pane.sendInput(String(text).replace(/\r?\n/g, ' '))
+                await new Promise(r => setTimeout(r, 150))
+                pane.sendInput('\r')
+            } finally {
+                pane.__tgSaying = false
+                pane.__tgTypingIn--
+            }
         }
+        const done = (pane.__tgTypeQueue ?? Promise.resolve()).then(run, run)
+        pane.__tgTypeQueue = done.catch(() => {})
+        return done
     }
 
     // The inbox's last change, or null when empty: a session without the hook keeps its file, and is nudged once per change.
@@ -87,6 +96,10 @@ function createInbox ({ app, isDisposed, queueRender = () => {} }) {
         const answering = agent?.asking && agent.asking.source !== 'text'
         if (agent?.state !== 'waiting' || answering || pane.__tgDraft) {
             return
+        }
+        // Another sender is typing: look again once it is done.
+        if (pane.__tgTypingIn) {
+            return flushLater(pane)
         }
         if (quietFor < QUIET_MS) {
             return flushLater(pane, QUIET_MS - quietFor)
@@ -125,4 +138,33 @@ function createInbox ({ app, isDisposed, queueRender = () => {} }) {
     return { watchInput, deliver, typeIn, onAgent, unread, dispose }
 }
 
-module.exports = { createInbox, inboxDir, NUDGE }
+/**
+ * Whether Claude Code's screen (its last lines, top to bottom) shows its input box empty: a line that is only "❯"
+ * between two horizontal rules, and no vim normal mode. A picker the user opened (/resume, /model) or text in the box
+ * replaces or fills that line.
+ */
+function emptyPrompt (screen) {
+    // A rule may carry the session's name ("──── name ─").
+    const rule = l => /^\s*─{8,}/.test(l ?? '')
+    const lines = screen ?? []
+    return !lines.some(l => /-- NORMAL --/.test(l))
+        && lines.some((l, i) => rule(lines[i - 1]) && /^\s*❯\s*$/.test(l) && rule(lines[i + 1]))
+}
+
+/**
+ * Why a Claude pane cannot take a typed slash command now, or null when it can: it must wait idle at its prompt, ask
+ * nothing (a menu, a permission, or a question in its text: the user answers those), not be compacting, have nothing
+ * typed in its box, have had no typing for QUIET_MS, have nobody typing into it now, and (`screen`, its last lines)
+ * show its input box empty. Stricter than the nudge, which only goes into the inbox.
+ */
+function whyNotReady (pane, now = Date.now(), screen) {
+    const agent = pane.__tgInfo?.agent
+    return agent?.asking ? 'is waiting on a question or a permission'
+        : agent?.compacting ? 'is compacting'
+            : agent?.state !== 'waiting' ? 'is working'
+                : pane.__tgDraft ? 'has unsent text in its input box'
+                    : pane.__tgTypingIn || now - (pane.__tgTyped ?? 0) < QUIET_MS ? 'is being typed in'
+                        : !emptyPrompt(screen) ? 'does not show an empty input box (a menu or text is open there)' : null
+}
+
+module.exports = { createInbox, inboxDir, NUDGE, whyNotReady, emptyPrompt }

@@ -14,9 +14,34 @@ const os = require('os')
 const path = require('path')
 
 process.env.CLAUDE_CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-inbox-'))
-const { createInbox, inboxDir, NUDGE } = require('./inbox')
+const { createInbox, inboxDir, NUDGE, whyNotReady, emptyPrompt } = require('./inbox')
 const id = '11111111-2222-3333-4444-555555555555'
 const wait = ms => new Promise(r => setTimeout(r, ms))
+
+// A typed slash command (tab-cmd): only into an idle Claude that asks nothing and has an empty, quiet input box.
+{
+    const p = (agent, extra = {}) => ({ __tgInfo: { kind: 'claude', agent }, ...extra })
+    const now = 100000
+    // Claude Code's idle screen: the input box is an empty "❯" line between two rules.
+    const rule = '─'.repeat(40)
+    const idle = ['● done', rule + ' my-session ─', '❯\u00a0', rule, '  372k/1m (37%) | effort: med']
+    assert.strictEqual(emptyPrompt(idle), true)
+    assert.strictEqual(emptyPrompt([rule, '❯ half a sentence', rule]), false, 'text in the box')
+    assert.strictEqual(emptyPrompt(['  Resume a conversation', '❯ 1. yesterday', '  2. today']), false, 'a picker the user opened')
+    assert.strictEqual(emptyPrompt([...idle, '  -- NORMAL --']), false, 'vim normal mode')
+    assert.strictEqual(emptyPrompt(null), false, 'no screen')
+    assert.strictEqual(whyNotReady(p({ state: 'waiting' }), now, idle), null, 'idle and clear')
+    assert.match(whyNotReady(p({ state: 'waiting' }), now, ['  Select model', '❯ Opus']), /empty input box/)
+    assert.match(whyNotReady(p({ state: 'waiting' }, { __tgTypingIn: true }), now, idle), /typed in/, 'another sender is typing')
+    assert.match(whyNotReady(p({ state: 'busy' }), now), /working/)
+    assert.match(whyNotReady(p(undefined), now), /working/, 'state not known yet: not ready')
+    assert.match(whyNotReady(p({ state: 'waiting', asking: { kind: 'permission' } }), now), /question or a permission/)
+    assert.match(whyNotReady(p({ state: 'waiting', asking: { kind: 'question', source: 'text' } }), now), /question/, 'a question in the text too')
+    assert.match(whyNotReady(p({ state: 'waiting', compacting: { since: 1 } }), now), /compacting/)
+    assert.match(whyNotReady(p({ state: 'waiting' }, { __tgDraft: true }), now), /unsent text/)
+    assert.match(whyNotReady(p({ state: 'waiting' }, { __tgTyped: now - 1000 }), now), /typed in/)
+    assert.strictEqual(whyNotReady(p({ state: 'waiting' }, { __tgTyped: now - 5000 }), now, idle), null, 'typing stopped a while ago')
+}
 
 function pane (state, extra = {}) {
     const p = { sent: [], sendInput (d) { this.sent.push(d) }, __tgInfo: { kind: 'claude', sessionId: id, agent: { state, ...extra } } }
@@ -113,6 +138,14 @@ function pane (state, extra = {}) {
         const unknown = pane('waiting')
         unknown.__tgInfo.sessionId = null
         assert.strictEqual(await inbox.deliver(unknown, 'x'), null)
+
+        // Two senders at once type one after the other: text, Enter, text, Enter; the count is back to 0 after.
+        const two = { sent: [], sendInput (d) { this.sent.push(d) } }
+        const both = Promise.all([inbox.typeIn(two, '/compact'), inbox.typeIn(two, 'hello')])
+        assert.strictEqual(two.__tgTypingIn, 2, 'both counted while queued')
+        await both
+        assert.deepStrictEqual(two.sent, ['/compact', '\r', 'hello', '\r'])
+        assert.strictEqual(two.__tgTypingIn, 0)
         console.log('test-inbox: all passed')
     } finally {
         inbox.dispose()

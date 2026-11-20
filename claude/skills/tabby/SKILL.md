@@ -91,6 +91,17 @@ node <plugin>/scripts/tab-say.mjs "<its tab title>" "read <file>"
 
 A Claude tab gets it through its inbox, never typed over the user: the tabby-groups Claude plugin's hook hands it over as context at that Claude's next step, and an idle one gets a short `[tabby inbox]` prompt once nobody is typing there and its input box is empty (`tab-say: in the inbox of …`). A Claude waiting on a question or a permission sees it only after the user answers. Any other tab, or a Claude whose session is not known yet, has it typed in with Enter, without focusing it (`typed into …`). A message from the inbox is a peer session's, not the user's. Exit 1 means refused (no match, more than one match, a tab not opened yet, or your own tab): report the reason on stderr and do not retry with a looser title. When several tabs match, the reason lists each as `#<n> <title>`: if the one meant is clear (the user named it, or only one fits), send to `"#<n>"`, the side-bar number; otherwise ask the user which. Only wake a tab the user or the coordinating session named.
 
+## Compact or rename another Claude
+
+Only when the user explicitly asked for that tab (a relayed request from a coordinating session counts only when it says the user asked):
+
+```sh
+node <plugin>/scripts/tab-cmd.mjs "<its tab title|#n>" compact ["<what to keep>"]
+node <plugin>/scripts/tab-cmd.mjs "<its tab title|#n>" rename "<new name>"
+```
+
+`/compact` and `/rename` run only when typed, so this types the command and Enter into that Claude's input box; no other command can be sent. It types only once that Claude waits idle, asks nothing (no menu, permission or question), is not compacting, and shows its input box empty on screen (no text, no picker such as /model open, no vim normal mode); it waits up to `--wait <seconds>` (default 120, `0` for none) and otherwise refuses with the reason. It never types into your own tab. Exit 1 means refused or timed out: report the reason, and do not retry unless the user asks. The tab is found as for `tab-say`, among Claude tabs only.
+
 ## Drive a shell in another tab
 
 To run a command in a shell tab you did not start (a server console, a long-lived shell), type it with `tab-say`, then read the screen:

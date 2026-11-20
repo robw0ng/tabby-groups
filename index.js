@@ -7,7 +7,7 @@ const { resumeCommand } = require('./resume')
 const { SHELLS, APPS, CLAUDE_TITLE, shellOf, claudeSessionId, processList, osCwd, promptCwd, taskShells } = require('./processes')
 const { createButtons } = require('./buttons')
 const { createAgent, isBlocked } = require('./agent')
-const { createInbox } = require('./inbox')
+const { createInbox, whyNotReady } = require('./inbox')
 const { createTooltip } = require('./tooltip')
 const { renderSettings } = require('./settings')
 const { createWindows } = require('./windows')
@@ -2932,7 +2932,10 @@ function install (injector) {
     const icons = () => userIcons.map(({ title, process, ...icon }) => icon)
     /** The last `lines` non-empty lines of the one pane `name` names (as say: a title, else a part of one, or "#<n>"), as plain text; null when none or several match, or it has no buffer yet. Read-only. */
     function tabText (name, lines = 30) {
-        const { pane } = onePane(name)
+        return screenOf(onePane(name).pane, lines)?.join('\n') ?? null
+    }
+    /** A pane's last `lines` non-blank screen lines, top to bottom, or null. */
+    function screenOf (pane, lines) {
         // A lazily restored pane has an empty frontend but no session until it is first shown.
         const buffer = pane?.session && pane.frontend?.xterm?.buffer?.active
         if (!buffer) return null
@@ -2941,7 +2944,7 @@ function install (injector) {
             const text = buffer.getLine(y)?.translateToString(true)
             if (text?.trim()) out.unshift(text)
         }
-        return out.join('\n')
+        return out
     }
     /**
      * Sends `text` to the one pane whose title is `name` (else the one that contains it), without focusing it: a Claude
@@ -2958,17 +2961,9 @@ function install (injector) {
         if (claudeOnly && pane.__tgInfo?.kind !== 'claude') {
             return { ok: false, why: `"${titleOf(pane)}" is not a Claude tab` }
         }
-        if (!pane.session) {
-            return { ok: false, why: `"${titleOf(pane)}" was not opened since Tabby started; open it first` }
-        }
-        if (caller) {
-            const procs = await processList(await pane.session.pty?.getPID())
-            if (!procs.length) {
-                return { ok: false, why: `cannot read the processes of "${titleOf(pane)}", so cannot rule out the caller's own tab` }
-            }
-            if (procs.some(p => p.pid === caller)) {
-                return { ok: false, why: `"${titleOf(pane)}" is the caller's own tab` }
-            }
+        const refused = await notOpenOrOwn(pane, caller)
+        if (refused) {
+            return { ok: false, why: refused }
         }
         // A Claude with a known session takes it through its inbox, never typed over the user (inbox.js).
         const via = pane.__tgInfo?.kind === 'claude' ? await inbox.deliver(pane, text) : null
@@ -2977,6 +2972,65 @@ function install (injector) {
         }
         return { ok: true, tab: titleOf(pane), via: via ?? 'typed' }
     }
+    /** Why a pane cannot be typed into for the process `caller`: not opened since Tabby started, or its own tab; else null. */
+    async function notOpenOrOwn (pane, caller) {
+        if (!pane.session) {
+            return `"${titleOf(pane)}" was not opened since Tabby started; open it first`
+        }
+        if (caller) {
+            const procs = await processList(await pane.session.pty?.getPID())
+            if (!procs.length) {
+                return `cannot read the processes of "${titleOf(pane)}", so cannot rule out the caller's own tab`
+            }
+            if (procs.some(p => p.pid === caller)) {
+                return `"${titleOf(pane)}" is the caller's own tab`
+            }
+        }
+        return null
+    }
+
+    /**
+     * Types a Claude Code slash command into another Claude tab and presses Enter, for the commands that run only when
+     * typed (the inbox cannot): /compact [focus text] and /rename <name>, nothing else. Only into a Claude that waits
+     * idle, asks nothing (no menu, permission or question), is not compacting, and has nothing typed in its box; it waits
+     * for that up to `wait` ms, then refuses with the reason. Returns { ok: true, tab, typed } or { ok: false, why }.
+     */
+    async function slash (name, command, arg = '', { caller, wait = 120000 } = {}) {
+        if (!['compact', 'rename'].includes(command)) {
+            return { ok: false, why: `only /compact and /rename can be typed into another tab, not /${command}` }
+        }
+        // Control characters (Enter, Esc, Ctrl keys, and the 8-bit ones) would be keys, not text; a long one reads as a paste.
+        const text = String(arg ?? '').replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ').trim().slice(0, 300)
+        if (command === 'rename' && !text) {
+            return { ok: false, why: '/rename needs a name' }
+        }
+        const { pane, why } = onePane(name, { only: p => p.__tgInfo?.kind === 'claude' })
+        if (!pane) {
+            return { ok: false, why }
+        }
+        const refused = await notOpenOrOwn(pane, caller)
+        if (refused) {
+            return { ok: false, why: refused }
+        }
+        inbox.watchInput(pane)
+        const notReady = () => disposed ? 'was not reached: tabby-groups reloaded'
+            : pane._destroyCalled || !pane.session ? 'closed' : whyNotReady(pane, Date.now(), screenOf(pane, 15))
+        const end = Date.now() + wait
+        let reason = notReady()
+        while (reason && Date.now() < end && !disposed && !pane._destroyCalled) {
+            await new Promise(r => setTimeout(r, 500))
+            reason = notReady()
+        }
+        if (reason) {
+            return { ok: false, why: `"${titleOf(pane)}" ${reason}${wait > 0 ? ` (waited up to ${Math.round(wait / 1000)} s)` : ''}` }
+        }
+        const typed = `/${command}${text ? ' ' + text : ''}`
+        await inbox.typeIn(pane, typed)
+        // Counts as typing for the next sender, until Claude takes the command.
+        pane.__tgTyped = Date.now()
+        return { ok: true, tab: titleOf(pane), typed }
+    }
+
     /** The title of the pane whose shell runs process `pid` (the caller's own tab), or null. */
     async function tabOf (pid) {
         for (const pane of app.tabs.flatMap(t => t.getAllTabs?.() ?? [t])) {
@@ -3035,7 +3089,7 @@ function install (injector) {
             return pid === null && parent != null && parent !== '' ? false : setParent(id, pid)
         }),
     }
-    window.__tabbyGroups = { version: 1, ...api, removeTab, setTabPinned, list, drop, markSeen, icons, buttons: buttonBar.list, reload, dispose, tabText, say,
+    window.__tabbyGroups = { version: 1, ...api, removeTab, setTabPinned, list, drop, markSeen, icons, buttons: buttonBar.list, reload, dispose, tabText, say, slash,
         // For tabby-remote's talk between computers; its presence also says this copy refuses non-Claude tabs there.
         sayToClaude: (name, text) => say(name, text, { claudeOnly: true }), tabOf,
         placeAfter, move, windows: () => windowsApi.windows().map(({ n, me }) => ({ n, me })),
