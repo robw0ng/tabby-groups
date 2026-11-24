@@ -5,9 +5,6 @@
 //   node tabby.mjs open --name <n> --dir <folder> [--run "<command>"] (--after | --before) <tab> [--focus] [--port 9222]
 //   (the new tab goes right after or before that tab, in its group; a --group given too must be that tab's group)
 //   node tabby.mjs list [--port 9222]
-//   node tabby.mjs waiting [--json] [--port 9222]   (every Claude tab waiting on the user, oldest first: blocked on a menu or
-//   permission, asking in text, or finished and unseen; each with what it needs, from its transcript: one line per tab,
-//   or with --json one JSON line { waiting, summary })
 //   node tabby.mjs move --tab <number|title> (--group <g> [--parent <p>] | --none) [--port 9222]
 //   node tabby.mjs move --tab <number|title> (--before | --after) <number|title> [--port 9222]   (right before or after that
 //   tab, in its group, as a drop in the side bar does)
@@ -30,8 +27,8 @@ const opt = (k, d) => { const i = args.indexOf('--' + k); return i > 0 ? args[i 
 const flag = (k) => args.includes('--' + k);
 const port = opt('port', '9222');
 
-if (!['open', 'list', 'move', 'waiting'].includes(cmd)) {
-  console.error('tabby: usage: node tabby.mjs open|list|move|waiting … (see the top of this file)');
+if (!['open', 'list', 'move'].includes(cmd)) {
+  console.error('tabby: usage: node tabby.mjs open|list|move … (see the top of this file)');
   process.exit(1);
 }
 const closed = () => {
@@ -179,27 +176,6 @@ const open = async (app, profiles, groupOf, o) => {
 const list = async (app, profiles, groupOf) =>
   window.__tabbyGroups?.version >= 1 ? { plugin: true, groups: window.__tabbyGroups.list() } : app.tabs.map((t, i) => ({ index: i, group: groupOf(t), title: t.customTitle || t.title, color: t.color }));
 
-// The Claude panes waiting on the user, from the plugin's state (the transcript lines are read outside Tabby, below).
-const waiting = async (app) => {
-  const tg = window.__tabbyGroups;
-  if (!(tg?.version >= 1)) throw new Error('waiting needs the tabby-groups Tabby plugin');
-  const groups = tg.list();
-  const out = [];
-  app.tabs.forEach((tab, i) => {
-    for (const pane of tab.getAllTabs?.() ?? [tab]) {
-      const info = pane.__tgInfo;
-      const a = info?.agent;
-      if (info?.kind !== 'claude' || !a) continue;
-      // A menu or a permission blocks; a question in the text only asks; a finished turn nobody looked at needs you.
-      const what = a.asking ? (a.asking.source === 'text' ? 'asking' : 'blocked') : a.needsYou ? 'needsYou' : null;
-      if (!what) continue;
-      out.push({ n: i + 1, tab: pane.customTitle || pane.title, group: groups.find((g) => g.id === tab.__tg)?.path ?? null,
-        what, kind: a.asking?.kind ?? null, since: a.asking?.since ?? a.since ?? null, sessionId: info.sessionId ?? null });
-    }
-  });
-  return out;
-};
-
 // --tab (and --before / --after): see findTab.
 const move = async (app, profiles, groupOf, o) => {
   const tg = window.__tabbyGroups;
@@ -233,35 +209,13 @@ if (cmd === 'move' && [input.group, input.none, input.window, input.before ?? in
 if (cmd === 'open' && (input.before || input.after) && input.parent) { console.error('tabby: open --after/--before takes that tab\'s group; leave out --parent'); process.exit(1); }
 if (cmd === 'open' && (!input.name || (!input.group && !input.before && !input.after))) { console.error('tabby: open needs --name and --group (or --after/--before)'); process.exit(1); }
 if (cmd === 'move' && (!input.tab || (!input.group && !input.none && !input.window && !input.before && !input.after))) { console.error('tabby: move needs --tab and --group, --none, --window, --before or --after'); process.exit(1); }
-const r = await evaluate(inTabby({ open, list, move, waiting }[cmd], input));
+const r = await evaluate(inTabby({ open, list, move }[cmd], input));
 if (!r.result) unknown('DevTools error: ' + (r.error?.message ?? JSON.stringify(r)));
 if (r.result.exceptionDetails) {
   console.error('tabby: ' + (r.result.exceptionDetails.exception?.description ?? JSON.stringify(r.result.exceptionDetails)).split('\n')[0].replace(/^Error: /, ''));
   process.exit(1);
 }
-let value = r.result.result.value;
-if (cmd === 'waiting') {
-  // Oldest first, each with how long and what it needs, plus a summary to show the user.
-  const { needsLine, transcriptOf, tailLines } = await import('./transcript.mjs');
-  const ago = (ms) => {
-    const m = Math.round(ms / 60000);
-    const h = Math.round(ms / 3600000);
-    return m < 60 ? `${Math.max(1, m)}m` : h < 24 ? `${h}h` : `${Math.round(ms / 86400000)}d`;
-  };
-  const label = { blocked: 'blocked', asking: 'asks', needsYou: 'done, unseen' };
-  const tabs = (value ?? []).sort((a, b) => (a.since ?? Infinity) - (b.since ?? Infinity)).map(({ sessionId, ...t }) => {
-    const file = transcriptOf(sessionId);
-    const needs = file ? needsLine(tailLines(file), t.what) : '';
-    return { ...t, waitingFor: t.since ? ago(Date.now() - t.since) : null, needs };
-  });
-  const summary = tabs.length ? tabs.map((t) => `#${t.n} ${t.group ? t.group + ' · ' : ''}${t.tab} · ${label[t.what]}${t.waitingFor ? ' ' + t.waitingFor : ''}${t.needs ? ' · ' + t.needs : ''}`).join('\n') : 'Nothing is waiting on you.';
-  value = { waiting: tabs, summary };
-  // For a person in a terminal: the lines only. --json for scripts and Claude.
-  if (!flag('json')) {
-    console.log(summary);
-    process.exit(0);
-  }
-}
+const value = r.result.result.value;
 if (value?.warning) console.error('tabby: warning: ' + value.warning);
 if (winNote) console.error('tabby: ' + winNote);
 if (value && typeof value === 'object' && !Array.isArray(value)) value.window = win;
