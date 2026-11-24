@@ -1535,8 +1535,8 @@ function install (injector) {
             }
         }
         if (token && tab.__tgSleep && options?.includeState) {
-            const { resume, cwd, title, at } = tab.__tgSleep
-            token.tabbySleep = { resume, cwd, title, at }
+            const { resume, cwd, title, at, auto } = tab.__tgSleep
+            token.tabbySleep = { resume, cwd, title, at, auto }
         }
         // A split tab saves each pane through this same function, so a pane carries its own folder and resume command.
         // Tabby saves the folder it guesses from the output (any path the shell or Claude printed); the folder line wins.
@@ -1577,8 +1577,8 @@ function install (injector) {
             }
         }
         if (params && typeof token.tabbySleep?.resume === 'string') {
-            const { resume, cwd = null, title = null, at = Date.now() } = token.tabbySleep
-            params.inputs.__tgSleep = { resume, cwd, title, at }
+            const { resume, cwd = null, title = null, at = Date.now(), auto = false } = token.tabbySleep
+            params.inputs.__tgSleep = { resume, cwd, title, at, auto }
         }
         if (params && typeof token.tabbyResume === 'string' && !token.tabbySleep) {
             params.inputs.__tgResume = token.tabbyResume
@@ -1832,6 +1832,7 @@ function install (injector) {
         let buttonRules = []
         pickerPins = []
         autoResume = false
+        autoSleepHours = 3
         autoReload = true
         smallTabMenu = true
         focusOnClose = 'recent'
@@ -1840,6 +1841,7 @@ function install (injector) {
             rules = file.icons ?? []
             buttonRules = file.buttons ?? []
             autoResume = file.autoResume === true
+            autoSleepHours = typeof file.autoSleepHours === 'number' && file.autoSleepHours >= 0 ? file.autoSleepHours : 3
             autoReload = file.autoReload !== false
             smallTabMenu = file.smallTabMenu !== false
             focusOnClose = ['recent', 'next', 'previous'].includes(file.focusOnClose) ? file.focusOnClose : 'recent'
@@ -1873,6 +1875,42 @@ function install (injector) {
             return ok
         }))
         queueAutoResume()
+    }
+    /*
+     * "autoSleepHours" in tabby-groups.json (default 3; 0: off): a Claude tab with nothing for the user that long (idle,
+     * nothing asked, nothing unseen, not compacting, no background task, nobody typing) sleeps through the same path as
+     * Sleep, so the same checks apply. Never a pinned tab (or one in a pinned group) or the active one; time on screen
+     * counts as use. Looked at every 5 minutes.
+     */
+    let autoSleepHours = 3
+    const autoSleepTimer = setInterval(() => autoSleep(), 5 * 60000)
+    // The tab the user leaves was in use until now.
+    let lastActive = null
+    function noteActive () {
+        if (lastActive && lastActive !== app.activeTab) {
+            lastActive.__tgUsedAt = Date.now()
+        }
+        lastActive = app.activeTab
+    }
+    async function autoSleep () {
+        if (disposed || !(autoSleepHours > 0) || (isMain && !recovery.enabled)) {
+            return
+        }
+        const idleFor = (agent, pane, tab) => Date.now() - Math.max(agent.since ?? Date.now(), pane.__tgTyped ?? 0, tab.__tgUsedAt ?? 0)
+        for (const tab of app.tabs.filter(t => t !== app.activeTab && !t.pinned && !t.__tgPinned && !chainOf(t.__tg).some(g => g.pinned))) {
+            for (const pane of panesOf(tab)) {
+                const agent = pane.__tgInfo?.agent
+                if (disposed || pane.__tgInfo?.kind !== 'claude' || pane.__tgSleep || agent?.state !== 'waiting' || agent.asking
+                    || agent.needsYou || agent.compacting || agent.background || idleFor(agent, pane, tab) < autoSleepHours * 3600000) {
+                    continue
+                }
+                if (!await sleepPane(pane) && pane.__tgSleep) {
+                    // The hours it was idle (the tooltip reads them here: the setting is read later at startup).
+                    pane.__tgSleep.auto = autoSleepHours
+                    queueRow(pane)
+                }
+            }
+        }
     }
     // "autoReload": false in tabby-groups.json: an update only offers "Reload plugins" instead of reloading them itself.
     let autoReload = true
@@ -2264,7 +2302,10 @@ function install (injector) {
         if (iconEl && sleeping) {
             zzzEl ??= iconEl.appendChild(Object.assign(document.createElement('span'), { className: 'tg-zzz', textContent: '💤' }))
             const waking = panesOf(tab).some(p => p.__tgSleep?.waking)
-            zzzEl.dataset.tgTip = waking ? 'Waking: Claude is starting' : 'Asleep: Claude exited to free memory. Select the tab (or its menu > Wake) to resume it'
+            const sleep = panesOf(tab).find(p => p.__tgSleep)?.__tgSleep
+            const when = new Date(sleep.at).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })
+            zzzEl.dataset.tgTip = waking ? 'Waking: Claude is starting'
+                : `${sleep.auto ? `Auto-slept ${when}, idle ${sleep.auto} h` : `Asleep since ${when}`}: Claude exited to free memory. Select the tab (or its menu > Wake) to resume it`
         } else {
             zzzEl?.remove()
         }
@@ -2382,6 +2423,7 @@ function install (injector) {
             if (app.activeTab && document.hasFocus()) {
                 markSeen(app.activeTab)
             }
+            noteActive()
             wakeOnSelect()
             setTimeout(render)
         }),
@@ -2813,6 +2855,7 @@ function install (injector) {
         closeMenu()
         toolbar.remove()
         handle.remove()
+        clearInterval(autoSleepTimer)
         window.removeEventListener('resize', onResize)
         window.removeEventListener('tabby-remote:presence', onPresence)
         window.removeEventListener('focus', onWindowFocus)
