@@ -46,6 +46,16 @@ try {
     ;[into[0], into[2], g.at(-1)].forEach(i => i.click())
     assert.deepStrictEqual(gCalled, [['moveInto', null], ['moveInto', 'q'], ['remove']])
     g = groupMenu({ colors, parent: null, targets: [{ id: 'q', label: 'Q' }], hasTabs: true }, gAct)
+    // Sleep group and Wake group only when there is a Claude tab to sleep or to wake.
+    assert.ok(!labels(g).some(l => /Sleep|Wake/.test(l)), 'no Claude tabs: neither')
+    const sg = groupMenu({ colors, parent: null, targets: [], hasTabs: true, sleepable: 2, sleeping: 1 }, { ...gAct, sleep: () => gCalled.push(['sleep']), wake: () => gCalled.push(['wake']) })
+    assert.deepStrictEqual(labels(sg).slice(-5), ['Sleep group', 'Wake group', '—', 'Ungroup', 'Close group'])
+    gCalled.length = 0
+    sg.filter(i => /Sleep|Wake/.test(i.label)).forEach(i => i.click())
+    assert.deepStrictEqual(gCalled, [['sleep'], ['wake']])
+    // The tab menu's Sleep or Wake item sits after Copy path.
+    const withSleep = smallMenu({ cwd: tmp, sleep: { label: 'Sleep', click () {} }, more }, act)
+    assert.strictEqual(labels(withSleep)[labels(withSleep).indexOf('Copy path') + 1], 'Sleep')
     assert.ok(labels(g).includes('Move group into'), 'top level with a group to move into')
 
     // VS Code: on Windows, Code.exe beside the bin folder that has code.cmd; elsewhere the code script on PATH.

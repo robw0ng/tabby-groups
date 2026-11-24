@@ -25,10 +25,10 @@ function findCode (env = process.env, isWin = process.platform === 'win32') {
  * The small menu, in Tabby's menu item format. `cwd`: the tab's folder; `files`: whether a Files tab can open
  * (tabby-groups' sibling plugin); `code`: whether VS Code is there; `manager`: the file manager's name;
  * `pinned`: the tab's pin; `closable`: false for a pinned tab (Tabby's close skips it, so Close is off, as in its menu); `toGroup` / `group` / `moveToWindow`: the plugin's own submenus (`group`: the tab's
- * group's menu, null outside a group); `more`: Tabby's full menu;
+ * group's menu, null outside a group); `sleep`: a Sleep or Wake item for a Claude tab, else null; `more`: Tabby's full menu;
  * `act`: { files(dir), open(dir), code(dir), rename(), pin(), duplicate(), copy(text), close() }.
  */
-function smallMenu ({ cwd, files, code, manager = 'Explorer', pinned, closable = true, toGroup, group, moveToWindow, more }, act) {
+function smallMenu ({ cwd, files, code, manager = 'Explorer', pinned, closable = true, toGroup, group, sleep, moveToWindow, more }, act) {
     return [
         {
             label: 'Open in',
@@ -45,6 +45,7 @@ function smallMenu ({ cwd, files, code, manager = 'Explorer', pinned, closable =
         { label: pinned ? 'Unpin' : 'Pin', click: () => act.pin() },
         { label: 'Duplicate', click: () => act.duplicate() },
         { label: 'Copy path', enabled: !!cwd, click: () => act.copy(cwd) },
+        ...sleep ? [sleep] : [],
         { type: 'separator' },
         ...group ? [group, { type: 'separator' }] : [],
         ...moveToWindow ? [moveToWindow] : [],
@@ -57,10 +58,11 @@ function smallMenu ({ cwd, files, code, manager = 'Explorer', pinned, closable =
 /**
  * A group's menu, for the group header (index.js draws it, colours as swatches) and the tab menu's "Group:" submenu.
  * `colors`: [{ name, value }]; `shut`: collapsed (itself or a parent); `targets`: [{ id, label }], the groups it can
- * move into; `hasTabs`: a tab anywhere under it (Close group, else Delete group);
- * `act`: { color(value), rename(), collapse(), pin(), moveInto(id or null), ungroup(), close(), remove() }.
+ * move into; `hasTabs`: a tab anywhere under it (Close group, else Delete group); `sleepable` / `sleeping`: its Claude tabs
+ * awake / asleep (Sleep group, Wake group);
+ * `act`: { color(value), rename(), collapse(), pin(), moveInto(id or null), sleep(), wake(), ungroup(), close(), remove() }.
  */
-function groupMenu ({ color, colors, shut, pinned, parent, targets, hasTabs }, act) {
+function groupMenu ({ color, colors, shut, pinned, parent, targets, hasTabs, sleepable = 0, sleeping = 0 }, act) {
     return [
         {
             label: 'Color',
@@ -79,6 +81,8 @@ function groupMenu ({ color, colors, shut, pinned, parent, targets, hasTabs }, a
                 ...targets.map(t => ({ label: t.label, type: 'radio', checked: parent === t.id, click: () => act.moveInto(t.id) })),
             ],
         }] : [],
+        ...sleepable ? [{ label: 'Sleep group', click: () => act.sleep() }] : [],
+        ...sleeping ? [{ label: 'Wake group', click: () => act.wake() }] : [],
         { type: 'separator' },
         { label: parent ? 'Ungroup (move up a level)' : 'Ungroup', click: () => act.ungroup() },
         hasTabs ? { label: 'Close group', click: () => act.close() } : { label: 'Delete group', click: () => act.remove() },

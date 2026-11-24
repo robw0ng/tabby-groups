@@ -276,6 +276,9 @@ app-root > .window:has(> .tabs-on-left, > .tabs-on-right) { min-height: 0; }
     box-shadow: 0 0 0 2px var(--tg-bg, #0d0d0d);
 }
 .tg-roll-cmp { color: #d7cff9; }
+/* A sleeping Claude tab (its Claude exited to free memory): dimmed, with a 💤 at the icon's top-right. */
+app-root .tab-bar .tabs > tab-header.tg-sleeping > .name, app-root .tab-bar .tabs > tab-header.tg-sleeping > .tg-icon > :not(.tg-zzz) { opacity: .5; }
+.tg-icon > .tg-zzz { position: absolute; top: -6px; right: -8px; font-size: 9px; line-height: 12px; }
 /* A Claude tab with inbox messages not yet taken: a blue badge at the icon's top-right. */
 .tg-icon > .tg-mail {
     position: absolute; top: -5px; right: -7px; width: 12px; height: 12px; border-radius: 50%;

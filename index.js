@@ -557,6 +557,8 @@ function install (injector) {
             color: g.color, colors: COLORS, shut: shut(g), pinned: g.pinned, parent: g.parent,
             targets: tree().filter(t => t.g !== g && !chainOf(t.g.id).includes(g)).map(t => ({ id: t.g.id, label: ' '.repeat(t.depth) + t.g.name })),
             hasTabs: subtree(g.id).length > 0,
+            sleepable: subtree(g.id).flatMap(panesOf).filter(p => p.__tgInfo?.kind === 'claude' && !p.__tgSleep).length,
+            sleeping: subtree(g.id).flatMap(panesOf).filter(asleep).length,
         }, {
             color: value => setColor(g.id, value),
             // ponytail: a tick later, so the tab menu (a native menu) has closed and handed the focus back first.
@@ -564,6 +566,8 @@ function install (injector) {
             collapse: () => setCollapsed(g.id, !shut(g)),
             pin: () => setPinned(g.id, !g.pinned),
             moveInto: id => setParent(g.id, id),
+            sleep: async () => reportSleep(await sleepWake(subtree(g.id), false), false),
+            wake: async () => reportSleep(await sleepWake(subtree(g.id), true), true),
             ungroup: () => ungroup(g.id),
             close: () => closeGroup(g.id),
             remove: () => deleteGroup(g.id),
@@ -1530,6 +1534,10 @@ function install (injector) {
                 token.tabbyPinned = true
             }
         }
+        if (token && tab.__tgSleep && options?.includeState) {
+            const { resume, cwd, at } = tab.__tgSleep
+            token.tabbySleep = { resume, cwd, at }
+        }
         // A split tab saves each pane through this same function, so a pane carries its own folder and resume command.
         // Tabby saves the folder it guesses from the output (any path the shell or Claude printed); the folder line wins.
         const info = tab.__tgInfo
@@ -1538,7 +1546,7 @@ function install (injector) {
                 token.profile.options.cwd = info.cwd
             }
             // Tabby's own copy of a pane (split, duplicate) asks without includeState and must not start the session twice.
-            if (info.resume && options?.includeState) {
+            if (info.resume && options?.includeState && !tab.__tgSleep) {
                 token.tabbyResume = info.resume
                 // A resumed Claude comes back in the default profile's shell, so the user's shell profile (functions,
                 // aliases) is there, whatever shell the tab happened to start in.
@@ -1568,7 +1576,10 @@ function install (injector) {
                 params.inputs.__tgPinned = true
             }
         }
-        if (params && typeof token.tabbyResume === 'string') {
+        if (params && typeof token.tabbySleep?.resume === 'string') {
+            params.inputs.__tgSleep = { resume: token.tabbySleep.resume, cwd: token.tabbySleep.cwd ?? null, at: token.tabbySleep.at ?? Date.now() }
+        }
+        if (params && typeof token.tabbyResume === 'string' && !token.tabbySleep) {
             params.inputs.__tgResume = token.tabbyResume
         }
         if (params && token.tabbyInfo) {
@@ -1901,6 +1912,9 @@ function install (injector) {
                 manager: { darwin: 'Finder', win32: 'Explorer' }[process.platform] ?? 'File manager',
                 pinned: tab.__tg ? !!tab.__tgPinned : !!tab.pinned, closable: !tab.effectivelyPinned,
                 toGroup: toGroupMenu(tab), group: tabGroupMenu(tab), moveToWindow: moveToWindowMenu(tab), more: full,
+                sleep: panesOf(tab).some(asleep) ? { label: 'Wake', click: async () => reportSleep(await sleepWake([tab], true), true) }
+                    : panesOf(tab).some(p => p.__tgInfo?.kind === 'claude' && !p.__tgSleep) ? { label: 'Sleep', click: async () => reportSleep(await sleepWake([tab], false), false) }
+                        : null,
             }, {
                 // A Files tab in that folder, right after this tab and in its group (tabby-files places it with placeAfter).
                 files: dir => window.__tabbyFiles?.open(dir, tab),
@@ -1999,6 +2013,11 @@ function install (injector) {
         // The Claude title is only a fallback without a process list: Tabby restores an old title ("✳ …") with a fresh shell.
         const claudeByTitle = !procs.length && CLAUDE_TITLE.test(term.title ?? '')
         info.kind = user?.kind ?? app ?? (claudeByTitle ? 'claude' : null) ?? shell ?? profileKind(term)
+        const sleep = term.__tgSleep
+        if (sleep && procs.length && (info.kind === 'claude' ? sleep.waking : sleep.exiting)) {
+            info.kind === 'claude' ? delete term.__tgSleep : delete sleep.exiting
+            queueRow(term)
+        }
         updateAgent(term)
         // What to type after a restart to bring this session back; kept only while Claude or Codex runs.
         if (procs.length && !info.resumePending) {
@@ -2192,7 +2211,9 @@ function install (injector) {
             return
         }
         const info = (tab.getFocusedTab?.() ?? tab.getAllTabs?.()[0] ?? tab).__tgInfo
-        const icon = iconOf(info?.kind)
+        const sleeping = panesOf(tab).some(p => p.__tgSleep)
+        el.classList.toggle('tg-sleeping', sleeping)
+        const icon = iconOf(sleeping ? 'claude' : info?.kind)
         let iconEl = el.querySelector(':scope > .tg-icon')
         if (icon) {
             if (!iconEl) {
@@ -2200,7 +2221,7 @@ function install (injector) {
                 iconEl.className = 'tg-icon'
                 name.before(iconEl)
             }
-            const stamp = info.kind + '#' + userIconsVersion
+            const stamp = (sleeping ? 'claude' : info.kind) + '#' + userIconsVersion
             if (iconEl.dataset.kind !== stamp) {
                 iconEl.dataset.kind = stamp
                 iconEl.replaceChildren(drawIcon(icon))
@@ -2234,6 +2255,14 @@ function install (injector) {
             cmpEl.dataset.tgTip = `Compacting context (${agent.compacting.trigger})`
         } else {
             cmpEl?.remove()
+        }
+        let zzzEl = iconEl?.querySelector(':scope > .tg-zzz')
+        if (iconEl && sleeping) {
+            zzzEl ??= iconEl.appendChild(Object.assign(document.createElement('span'), { className: 'tg-zzz', textContent: '💤' }))
+            const waking = panesOf(tab).some(p => p.__tgSleep?.waking)
+            zzzEl.dataset.tgTip = waking ? 'Waking: Claude is starting' : 'Asleep: Claude exited to free memory. Select the tab (or its menu > Wake) to resume it'
+        } else {
+            zzzEl?.remove()
         }
         // Inbox messages not yet taken (a busy Claude, or a draft held the nudge): a blue mail badge at the icon's top-right.
         let mailEl = iconEl?.querySelector(':scope > .tg-mail')
@@ -2320,6 +2349,9 @@ function install (injector) {
         app.tabOpened$.subscribe(tab => {
             const recovered = tab.__tgRecovered
             delete tab.__tgRecovered
+            if (recovered) {
+                tab.__tgArrivedAt = Date.now()
+            }
             if (!recovered && !backgroundOpens) {
                 showFresh(top(tab))
             }
@@ -2346,6 +2378,7 @@ function install (injector) {
             if (app.activeTab && document.hasFocus()) {
                 markSeen(app.activeTab)
             }
+            wakeOnSelect()
             setTimeout(render)
         }),
         app.tabDragActive$.subscribe(tab => {
@@ -2888,6 +2921,7 @@ function install (injector) {
             await new Promise(r => setTimeout(r, 30))
         }
         if (!disposed && (inner.frontendIsReady || inner.session) && app.tabs.includes(was) && top(app.activeTab) === tab) {
+            notUserSelect = Date.now()
             app.selectTab(was)
         }
     }
@@ -3012,6 +3046,22 @@ function install (injector) {
         if (refused) {
             return { ok: false, why: refused }
         }
+        const reason = await whenReady(pane, wait)
+        if (reason) {
+            return { ok: false, why: `"${titleOf(pane)}" ${reason}` }
+        }
+        const typed = `/${command}${text ? ' ' + text : ''}`
+        await inbox.typeIn(pane, typed)
+        // Counts as typing for the next sender, until Claude takes the command.
+        pane.__tgTyped = Date.now()
+        return { ok: true, tab: titleOf(pane), typed }
+    }
+
+    /**
+     * Waits up to `wait` ms until a Claude pane can take a typed command (inbox.js whyNotReady, with its screen); null
+     * then, else why not.
+     */
+    async function whenReady (pane, wait) {
         inbox.watchInput(pane)
         const notReady = () => disposed ? 'was not reached: tabby-groups reloaded'
             : pane._destroyCalled || !pane.session ? 'closed' : whyNotReady(pane, Date.now(), screenOf(pane, 15))
@@ -3021,14 +3071,167 @@ function install (injector) {
             await new Promise(r => setTimeout(r, 500))
             reason = notReady()
         }
-        if (reason) {
-            return { ok: false, why: `"${titleOf(pane)}" ${reason}${wait > 0 ? ` (waited up to ${Math.round(wait / 1000)} s)` : ''}` }
+        return reason && `${reason}${wait > 0 ? ` (waited up to ${Math.round(wait / 1000)} s)` : ''}`
+    }
+
+    /*
+     * Sleep: an idle Claude tab exits Claude to free its memory and keeps its place, dimmed with a 💤. The pane keeps
+     * { resume, cwd, at } in __tgSleep (and in its recovery token, so it stays asleep through a restart, without the
+     * restart's resume); waking types that resume command into its shell. "exiting" until Claude has gone, "waking"
+     * until it runs again (inspect clears both).
+     */
+    function panesOf (tab) {
+        return tab.getAllTabs?.() ?? [tab]
+    }
+    function asleep (pane) {
+        return !!pane.__tgSleep && !pane.__tgSleep.waking
+    }
+    /** Puts one Claude pane to sleep; null when done, else why not. */
+    async function sleepPane (pane, { caller, wait = 0 } = {}) {
+        if (pane.__tgSleep) {
+            return pane.__tgSleep.waking ? 'is waking' : 'is asleep already'
         }
-        const typed = `/${command}${text ? ' ' + text : ''}`
-        await inbox.typeIn(pane, typed)
-        // Counts as typing for the next sender, until Claude takes the command.
+        const info = pane.__tgInfo
+        // Only with a session id: --continue could wake another session of the same folder.
+        if (info?.kind !== 'claude' || !/ --resume /.test(info.resume ?? '')) {
+            return 'is not a Claude with a known session'
+        }
+        const refused = await notOpenOrOwn(pane, caller)
+        if (refused) {
+            return refused.replace(/^"[^"]*" /, '')
+        }
+        const reason = await whenReady(pane, wait)
+        if (reason) {
+            return reason
+        }
+        pane.__tgSleep = { resume: info.resume, cwd: info.cwd ?? null, at: Date.now(), exiting: true }
+        queueRow(pane)
+        // The internal path for /exit; tab-cmd's public commands stay /compact and /rename.
+        await inbox.typeIn(pane, '/exit')
         pane.__tgTyped = Date.now()
-        return { ok: true, tab: titleOf(pane), typed }
+        startupChecks(pane)
+        // Claude did not exit (a prompt in between): the tab stays awake.
+        setTimeout(async () => {
+            if (!pane.__tgSleep?.exiting || disposed) {
+                return
+            }
+            await inspect(pane)
+            if (pane.__tgSleep?.exiting && pane.__tgInfo?.kind === 'claude') {
+                delete pane.__tgSleep
+                queueRow(pane)
+            }
+        }, 15000)
+        return null
+    }
+    /** Wakes one sleeping pane: its resume command, typed into its shell once ready; null when started, else why not. */
+    async function wakePane (pane, { selected = false } = {}) {
+        const sleep = pane.__tgSleep
+        if (!sleep || sleep.exiting || sleep.waking) {
+            return !sleep ? 'is not asleep' : sleep.waking ? 'is waking' : 'is still exiting'
+        }
+        // Selected: Tabby starts a restored pane's shell once it is shown, which takes a moment.
+        if (!pane.session && selected) {
+            await untilTrue(() => pane.session, 15000)
+        }
+        if (!pane.session) {
+            return selected ? 'did not start its shell' : 'has not been shown since Tabby started: select it to wake it'
+        }
+        sleep.waking = true
+        queueRow(pane)
+        await shellReady(pane)
+        if (disposed || pane._destroyCalled) {
+            return 'closed'
+        }
+        await inspect(pane)
+        // Claude runs again already (started by hand): inspect has cleared the marker. Anything else running under the
+        // shell (a server, ssh) must not get the command; the processes tell, not the kind (a title rule can set that).
+        const procs = await processList(await pane.session.pty?.getPID()).catch(() => [])
+        const running = procs.slice(1).some(p => !SHELLS[p.name] && !/^conhost(\.exe)?$/i.test(p.name))
+        if (pane.__tgSleep === sleep && (!procs.length || running)) {
+            sleep.waking = false
+            queueRow(pane)
+            return 'runs something else in its shell'
+        }
+        if (pane.__tgSleep === sleep) {
+            await inbox.typeIn(pane, sleep.resume)
+        }
+        startupChecks(pane)
+        // Claude did not come up (inspect clears the marker when it does): asleep again, so another wake can try.
+        setTimeout(() => {
+            if (pane.__tgSleep === sleep) {
+                sleep.waking = false
+                queueRow(pane)
+            }
+        }, 60000)
+        return null
+    }
+    /** Sleeps or wakes every Claude pane of `tabs`: { done: [title], skipped: [{ tab, why }] }. */
+    async function sleepWake (tabs, wake, opts = {}) {
+        const { selected, ...sleepOpts } = opts
+        const done = []
+        const skipped = []
+        for (const pane of tabs.flatMap(panesOf)) {
+            if (wake ? !pane.__tgSleep : pane.__tgInfo?.kind !== 'claude' && !pane.__tgSleep) {
+                continue
+            }
+            const why = wake ? await wakePane(pane, { selected }) : await sleepPane(pane, sleepOpts)
+            why ? skipped.push({ tab: titleOf(pane), why }) : done.push(titleOf(pane))
+        }
+        return { done, skipped }
+    }
+    /** The menus' result, as a notice: what slept or woke, and what was skipped and why. */
+    function reportSleep ({ done, skipped }, wake) {
+        const verb = wake ? 'Waking' : 'Sleeping'
+        const lines = [done.length ? `${verb}: ${done.join(', ')}` : `Nothing to ${wake ? 'wake' : 'put to sleep'}`,
+            ...skipped.map(s => `Skipped "${s.tab}": it ${s.why}`)]
+        injector.get(core.NotificationsService)[skipped.length ? 'info' : 'notice'](lines.join('\n'))
+    }
+    // Selecting a sleeping tab wakes it, when the user did: not while startup restores the tabs, not in a background
+    // open (which selects the new tab for a moment), and only if it stays selected.
+    let wakeTimer = null
+    let notUserSelect = 0
+    function wakeOnSelect () {
+        clearTimeout(wakeTimer)
+        const tab = app.activeTab
+        const recent = t => Date.now() - (t ?? 0) < 2000
+        if (!tab || !panesOf(tab).some(asleep) || backgroundOpens || recent(notUserSelect) || recent(tab.__tgArrivedAt)
+            || (isMain && !recovery.enabled) || !document.hasFocus()) {
+            return
+        }
+        wakeTimer = setTimeout(() => {
+            if (!disposed && app.activeTab === tab) {
+                // Quiet when it woke; a skip says why.
+                sleepWake([tab], true, { selected: true }).then(r => r.skipped.length && reportSleep(r, true))
+            }
+        }, 400)
+    }
+
+    /**
+     * For scripts (tab-cmd sleep / wake): `ref` is a tab (a title or "#n", as say) or { group } (a name or a path).
+     * Returns { ok, done, skipped } or { ok: false, why }.
+     */
+    async function sleepApi (ref, wake, { caller } = {}) {
+        let tabs
+        if (ref?.group !== undefined) {
+            let id
+            try {
+                id = resolve(groups, ref.group)
+            } catch (e) {
+                return { ok: false, why: e.message.replace(/^tabby-groups: /, '') }
+            }
+            if (!id) {
+                return { ok: false, why: `no group "${ref.group}"` }
+            }
+            tabs = subtree(id)
+        } else {
+            const { pane, why } = onePane(ref, { only: p => p.__tgInfo?.kind === 'claude' || !!p.__tgSleep })
+            if (!pane) {
+                return { ok: false, why }
+            }
+            tabs = [pane]
+        }
+        const r = await sleepWake(tabs, wake, { caller })
+        return { ok: r.done.length > 0 || !r.skipped.length, ...r }
     }
 
     /** The title of the pane whose shell runs process `pid` (the caller's own tab), or null. */
@@ -3089,7 +3292,7 @@ function install (injector) {
             return pid === null && parent != null && parent !== '' ? false : setParent(id, pid)
         }),
     }
-    window.__tabbyGroups = { version: 1, ...api, removeTab, setTabPinned, list, drop, markSeen, icons, buttons: buttonBar.list, reload, dispose, tabText, say, slash,
+    window.__tabbyGroups = { version: 1, ...api, removeTab, setTabPinned, list, drop, markSeen, icons, buttons: buttonBar.list, reload, dispose, tabText, say, slash, sleep: (ref, opts) => sleepApi(ref, false, opts), wake: (ref, opts) => sleepApi(ref, true, opts),
         // For tabby-remote's talk between computers; its presence also says this copy refuses non-Claude tabs there.
         sayToClaude: (name, text) => say(name, text, { claudeOnly: true }), tabOf,
         placeAfter, move, windows: () => windowsApi.windows().map(({ n, me }) => ({ n, me })),
