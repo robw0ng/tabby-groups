@@ -5,8 +5,9 @@
 //   node tabby.mjs open --name <n> --dir <folder> [--run "<command>"] (--after | --before) <tab> [--focus] [--port 9222]
 //   (the new tab goes right after or before that tab, in its group; a --group given too must be that tab's group)
 //   node tabby.mjs list [--port 9222]
-//   node tabby.mjs waiting [--port 9222]   (every Claude tab waiting on the user, oldest first: blocked on a menu or
-//   permission, asking in text, or finished and unseen; each with what it needs, from its transcript)
+//   node tabby.mjs waiting [--json] [--port 9222]   (every Claude tab waiting on the user, oldest first: blocked on a menu or
+//   permission, asking in text, or finished and unseen; each with what it needs, from its transcript: one line per tab,
+//   or with --json one JSON line { waiting, summary })
 //   node tabby.mjs move --tab <number|title> (--group <g> [--parent <p>] | --none) [--port 9222]
 //   node tabby.mjs move --tab <number|title> (--before | --after) <number|title> [--port 9222]   (right before or after that
 //   tab, in its group, as a drop in the side bar does)
@@ -255,6 +256,11 @@ if (cmd === 'waiting') {
   });
   const summary = tabs.length ? tabs.map((t) => `#${t.n} ${t.group ? t.group + ' · ' : ''}${t.tab} · ${label[t.what]}${t.waitingFor ? ' ' + t.waitingFor : ''}${t.needs ? ' · ' + t.needs : ''}`).join('\n') : 'Nothing is waiting on you.';
   value = { waiting: tabs, summary };
+  // For a person in a terminal: the lines only. --json for scripts and Claude.
+  if (!flag('json')) {
+    console.log(summary);
+    process.exit(0);
+  }
 }
 if (value?.warning) console.error('tabby: warning: ' + value.warning);
 if (winNote) console.error('tabby: ' + winNote);

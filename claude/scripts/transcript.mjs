@@ -7,7 +7,12 @@ import os from 'node:os';
 import path from 'node:path';
 
 const MARKER = '❓ Waiting on you:';
-const short = (s) => String(s ?? '').replace(/\*\*|`/g, '').replace(/\s+/g, ' ').trim().slice(0, 160);
+// Transcripts can carry HTML entities (a command's "&&" as "&amp;&amp;"): decoded, &amp; last so "&amp;lt;" stays "&lt;".
+const ENTITIES = { lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ' };
+const decode = (s) => s.replace(/&(#x[0-9a-f]+|#\d+|lt|gt|quot|apos|nbsp);/gi, (m, e) => e[0] === '#'
+  ? String.fromCodePoint(e[1].toLowerCase() === 'x' ? parseInt(e.slice(2), 16) : +e.slice(1))
+  : ENTITIES[e.toLowerCase()]).replace(/&amp;/gi, '&');
+const short = (s) => decode(String(s ?? '')).replace(/\*\*|`/g, '').replace(/\s+/g, ' ').trim().slice(0, 160);
 
 export function needsLine (lines, what) {
   for (let i = lines.length - 1; i >= 0; i--) {

@@ -26,10 +26,10 @@ Each group has `id`, `name`, `path` (for example `tooling/owners`), `parent` (th
 For "what's waiting on me" or "what needs me":
 
 ```sh
-node <plugin>/scripts/tabby.mjs waiting
+node <plugin>/scripts/tabby.mjs waiting --json
 ```
 
-It lists every Claude tab waiting on the user, oldest first: `blocked` on a menu or a permission, `asking` a question in its reply, or `needsYou` (finished, and the user has not looked yet). Each has `n` (its side-bar number), `group`, `tab`, `waitingFor` (for example `12m`), and `needs`, one line from its transcript: the pending question or tool call, or the last line of its reply. Show the user `summary`, one line per tab.
+It lists every Claude tab waiting on the user, oldest first: `blocked` on a menu or a permission, `asking` a question in its reply, or `needsYou` (finished, and the user has not looked yet). Each has `n` (its side-bar number), `group`, `tab`, `waitingFor` (for example `12m`), and `needs`, one line from its transcript: the pending question or tool call, or the last line of its reply. Show the user `summary`, one line per tab. Without `--json` it prints only those lines, for a person in a terminal.
 
 ## Open a tab in a group
 

@@ -21,6 +21,9 @@ assert.strictEqual(needsLine([say(text('Done.\n\n❓ Waiting on you: OK to push?
 assert.strictEqual(needsLine([say(text('All **tests pass**.\n- `main` is ahead 2')), 'not json', ''], 'needsYou'), 'main is ahead 2');
 assert.strictEqual(needsLine([say(text('a')), say(tool('Read', { file_path: 'x' }))], 'needsYou'), 'a', 'a tool call has no text: the reply before');
 assert.strictEqual(needsLine([], 'asking'), '');
+// HTML entities are decoded; an escaped entity stays escaped once.
+assert.strictEqual(needsLine([say(tool('Bash', { command: 'npm ci &amp;&amp; npm test &gt; out.txt' }))], 'blocked'), 'allow Bash: npm ci && npm test > out.txt');
+assert.strictEqual(needsLine([say(text('Use &amp;lt;b&amp;gt; or &#39;x&#x27; &quot;y&quot;'))], 'asking'), 'Use &lt;b&gt; or \'x\' "y"');
 assert.ok(needsLine([say(text('x'.repeat(500)))], 'asking').length <= 160);
 
 // The transcript is found by session id in any project folder.
