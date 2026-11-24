@@ -115,9 +115,11 @@ function createInbox ({ app, isDisposed, queueRender = () => {} }) {
         }, ms))
     }
 
-    /** Puts `text` in the inbox of the Claude in `pane` and delivers or nudges as it can: 'inbox', or null without a session id. */
-    async function deliver (pane, text) {
-        const id = pane.__tgInfo?.sessionId
+    /**
+     * Puts `text` in the inbox of the Claude in `pane` and delivers or nudges as it can: 'inbox', or null without a session
+     * id. `id`: the session, when the pane does not run it now (a sleeping tab: the nudge comes once it is up).
+     */
+    async function deliver (pane, text, id = pane.__tgInfo?.sessionId) {
         if (!id || !/^[0-9a-f-]{36}$/i.test(id)) {
             return null
         }

@@ -57,4 +57,6 @@ if (!result?.ok) {
   console.error('tab-say: ' + (result?.why ?? 'no answer from Tabby'));
   process.exit(1);
 }
-console.log(`tab-say: ${result.via === 'inbox' ? 'in the inbox of' : 'typed into'} "${result.tab}"`);
+console.log(result.via === 'woke' ? `tab-say: woke "${result.tab}"; message queued`
+  : result.via === 'queued' ? `tab-say: "${result.tab}" is asleep; message queued (${result.why})`
+    : `tab-say: ${result.via === 'inbox' ? 'in the inbox of' : 'typed into'} "${result.tab}"`);

@@ -57,7 +57,7 @@ function install (injector) {
     delete window.__tabbyGroupsState
 
     const top = tab => app.tabs.includes(tab) ? tab : app.getParentTab(tab) ?? tab
-    const titleOf = tab => tab.customTitle || tab.title
+    const titleOf = tab => tab.customTitle || tab.__tgSleep?.title || tab.title
     const changed = () => app.emitTabsChanged()
     const IS_WIN = process.platform === 'win32'
     /**
@@ -1535,8 +1535,8 @@ function install (injector) {
             }
         }
         if (token && tab.__tgSleep && options?.includeState) {
-            const { resume, cwd, at } = tab.__tgSleep
-            token.tabbySleep = { resume, cwd, at }
+            const { resume, cwd, title, at } = tab.__tgSleep
+            token.tabbySleep = { resume, cwd, title, at }
         }
         // A split tab saves each pane through this same function, so a pane carries its own folder and resume command.
         // Tabby saves the folder it guesses from the output (any path the shell or Claude printed); the folder line wins.
@@ -1577,7 +1577,8 @@ function install (injector) {
             }
         }
         if (params && typeof token.tabbySleep?.resume === 'string') {
-            params.inputs.__tgSleep = { resume: token.tabbySleep.resume, cwd: token.tabbySleep.cwd ?? null, at: token.tabbySleep.at ?? Date.now() }
+            const { resume, cwd = null, title = null, at = Date.now() } = token.tabbySleep
+            params.inputs.__tgSleep = { resume, cwd, title, at }
         }
         if (params && typeof token.tabbyResume === 'string' && !token.tabbySleep) {
             params.inputs.__tgResume = token.tabbyResume
@@ -2025,6 +2026,9 @@ function install (injector) {
             info.resume = resumeCommand(app, appProc?.raw, sessionId)
             if (sessionId !== (info.sessionId ?? null)) {
                 info.sessionId = sessionId
+                if (sessionId) {
+                    inbox.onAgent(term)
+                }
                 setAsking(term, sessionId ? readAsking(sessionId) : null)
                 setCompacting(term, sessionId ? readCompacting(sessionId) : null)
             }
@@ -2988,9 +2992,12 @@ function install (injector) {
      */
     async function say (name, text, { caller, claudeOnly } = {}) {
         // claudeOnly narrows before matching: a shell tab with the same title must not make a Claude tab ambiguous.
-        const { pane, why } = onePane(name, { only: claudeOnly ? p => p.__tgInfo?.kind === 'claude' : undefined })
+        const { pane, why } = onePane(name, { only: claudeOnly ? p => p.__tgInfo?.kind === 'claude' || !!p.__tgSleep : undefined })
         if (!pane) {
             return { ok: false, why }
+        }
+        if (pane.__tgSleep) {
+            return sayToSleeping(pane, text, caller)
         }
         if (claudeOnly && pane.__tgInfo?.kind !== 'claude') {
             return { ok: false, why: `"${titleOf(pane)}" is not a Claude tab` }
@@ -3006,6 +3013,37 @@ function install (injector) {
         }
         return { ok: true, tab: titleOf(pane), via: via ?? 'typed' }
     }
+    /**
+     * A message for a sleeping Claude: into the inbox of its session (from its resume command), and the tab woken without
+     * waiting for it, so the sender is not held up; the Claude takes the message once it is up (the hook, or the nudge).
+     */
+    async function sayToSleeping (pane, text, caller) {
+        const id = pane.__tgSleep.resume?.match(/--resume\s+"?([0-9a-f-]{36})/i)?.[1]
+        if (!id) {
+            return { ok: false, why: `"${titleOf(pane)}" is asleep without a known session` }
+        }
+        // Its own tab cannot be asleep while the caller runs in it, but a restored pane may have no shell to check yet.
+        if (pane.session && caller && (await processList(await pane.session.pty?.getPID())).some(p => p.pid === caller)) {
+            return { ok: false, why: `"${titleOf(pane)}" is the caller's own tab` }
+        }
+        await inbox.deliver(pane, text, id)
+        const tab = titleOf(pane)
+        // A pane not shown since the restart has no shell yet: it wakes when the user selects it.
+        if (!pane.session) {
+            return { ok: true, tab, via: 'queued', why: 'it has not been shown since Tabby started, so it wakes when selected' }
+        }
+        if (!pane.__tgSleep.waking) {
+            ;(async () => {
+                await untilTrue(() => !pane.__tgSleep?.exiting, 20000)
+                const why = pane.__tgSleep && !pane.__tgSleep.waking ? await wakePane(pane) : null
+                if (why) {
+                    console.warn(`tabby-groups: ${tab} did not wake: ${why}`)
+                }
+            })()
+        }
+        return { ok: true, tab, via: 'woke' }
+    }
+
     /** Why a pane cannot be typed into for the process `caller`: not opened since Tabby started, or its own tab; else null. */
     async function notOpenOrOwn (pane, caller) {
         if (!pane.session) {
@@ -3104,7 +3142,7 @@ function install (injector) {
         if (reason) {
             return reason
         }
-        pane.__tgSleep = { resume: info.resume, cwd: info.cwd ?? null, at: Date.now(), exiting: true }
+        pane.__tgSleep = { resume: info.resume, cwd: info.cwd ?? null, title: titleOf(pane), at: Date.now(), exiting: true }
         queueRow(pane)
         // The internal path for /exit; tab-cmd's public commands stay /compact and /rename.
         await inbox.typeIn(pane, '/exit')
@@ -3212,6 +3250,7 @@ function install (injector) {
      */
     async function sleepApi (ref, wake, { caller } = {}) {
         let tabs
+        let pinnedSkips = []
         if (ref?.group !== undefined) {
             let id
             try {
@@ -3223,6 +3262,10 @@ function install (injector) {
                 return { ok: false, why: `no group "${ref.group}"` }
             }
             tabs = subtree(id)
+            // The user's pinned tabs sleep only when named one by one.
+            const pinned = wake ? [] : tabs.filter(t => (t.pinned || t.__tgPinned) && panesOf(t).some(p => p.__tgInfo?.kind === 'claude' && !p.__tgSleep))
+            tabs = tabs.filter(t => !pinned.includes(t))
+            pinnedSkips = pinned.map(t => ({ tab: titleOf(t), why: 'is pinned: name it to sleep it' }))
         } else {
             const { pane, why } = onePane(ref, { only: p => p.__tgInfo?.kind === 'claude' || !!p.__tgSleep })
             if (!pane) {
@@ -3231,6 +3274,7 @@ function install (injector) {
             tabs = [pane]
         }
         const r = await sleepWake(tabs, wake, { caller })
+        r.skipped.push(...pinnedSkips)
         return { ok: r.done.length > 0 || !r.skipped.length, ...r }
     }
 
