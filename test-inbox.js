@@ -39,6 +39,12 @@ const wait = ms => new Promise(r => setTimeout(r, ms))
     assert.match(whyNotReady(p({ state: 'waiting', asking: { kind: 'question', source: 'text' } }), now), /question/, 'a question in the text too')
     assert.match(whyNotReady(p({ state: 'waiting', compacting: { since: 1 } }), now), /compacting/)
     assert.match(whyNotReady(p({ state: 'waiting' }, { __tgDraft: true }), now), /unsent text/)
+    // The box row as Claude Code draws it (seen in a real tab): '❯', a no-break space, a space. An empty box on screen
+    // wins over a stale typed-keys guess (text cleared with Backspace or Ctrl+U).
+    const nbspRow = [rule + ' wo-forms ─', '❯  ', rule]
+    assert.strictEqual(emptyPrompt(nbspRow), true)
+    assert.strictEqual(whyNotReady(p({ state: 'waiting' }, { __tgDraft: true }), now, nbspRow), null, 'stale draft, empty box')
+    assert.match(whyNotReady(p({ state: 'waiting' }, { __tgDraft: true }), now, [rule, '❯ half', rule]), /unsent text/, 'draft and text on screen')
     assert.match(whyNotReady(p({ state: 'waiting' }, { __tgTyped: now - 1000 }), now), /typed in/)
     assert.strictEqual(whyNotReady(p({ state: 'waiting' }, { __tgTyped: now - 5000 }), now, idle), null, 'typing stopped a while ago')
 }

@@ -7,7 +7,7 @@ const { resumeCommand } = require('./resume')
 const { SHELLS, APPS, CLAUDE_TITLE, shellOf, claudeSessionId, processList, osCwd, promptCwd, taskShells } = require('./processes')
 const { createButtons } = require('./buttons')
 const { createAgent, isBlocked } = require('./agent')
-const { createInbox, whyNotReady } = require('./inbox')
+const { createInbox, whyNotReady, emptyPrompt } = require('./inbox')
 const { createTooltip } = require('./tooltip')
 const { renderSettings } = require('./settings')
 const { createWindows } = require('./windows')
@@ -3142,10 +3142,18 @@ function install (injector) {
      * Waits up to `wait` ms until a Claude pane can take a typed command (inbox.js whyNotReady, with its screen); null
      * then, else why not.
      */
+    // An empty box on screen clears a stale typed-keys guess, so the inbox nudge is not held back by it either. Only after
+    // 3 s with no typing: the screen redraws a moment after a key, so a fresh key may not show yet.
+    function clearStaleDraft (pane, screen) {
+        if (pane.__tgDraft && !pane.__tgTypingIn && Date.now() - (pane.__tgTyped ?? 0) >= 3000 && emptyPrompt(screen)) {
+            pane.__tgDraft = false
+        }
+        return screen
+    }
     async function whenReady (pane, wait) {
         inbox.watchInput(pane)
         const notReady = () => disposed ? 'was not reached: tabby-groups reloaded'
-            : pane._destroyCalled || !pane.session ? 'closed' : whyNotReady(pane, Date.now(), screenOf(pane, 15))
+            : pane._destroyCalled || !pane.session ? 'closed' : whyNotReady(pane, Date.now(), clearStaleDraft(pane, screenOf(pane, 15)))
         const end = Date.now() + wait
         let reason = notReady()
         while (reason && Date.now() < end && !disposed && !pane._destroyCalled) {

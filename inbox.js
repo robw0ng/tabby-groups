@@ -161,12 +161,15 @@ function emptyPrompt (screen) {
  */
 function whyNotReady (pane, now = Date.now(), screen) {
     const agent = pane.__tgInfo?.agent
+    // The screen is the witness for the box: the typed-keys guess (__tgDraft) stays set after text cleared with
+    // Backspace or Ctrl+U, so an empty box on screen wins over it.
+    const empty = emptyPrompt(screen)
     return agent?.asking ? 'is waiting on a question or a permission'
         : agent?.compacting ? 'is compacting'
             : agent?.state !== 'waiting' ? 'is working'
-                : pane.__tgDraft ? 'has unsent text in its input box'
+                : pane.__tgDraft && !empty ? 'has unsent text in its input box'
                     : pane.__tgTypingIn || now - (pane.__tgTyped ?? 0) < QUIET_MS ? 'is being typed in'
-                        : !emptyPrompt(screen) ? 'does not show an empty input box (a menu or text is open there)' : null
+                        : !empty ? 'does not show an empty input box (a menu or text is open there)' : null
 }
 
 module.exports = { createInbox, inboxDir, NUDGE, whyNotReady, emptyPrompt }
