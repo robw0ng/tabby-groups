@@ -1,6 +1,6 @@
 ---
 name: tabby
-description: Open, list and move Tabby terminal tabs in tab groups (the tabby-groups Tabby plugin). Use when the user asks to open a Claude Code or shell session in a Tabby tab or group, to see which tabs and groups are open, or to put tabs in a group or take them out, or to wake a session in another tab after writing it a file, or to message a Claude chat on another of the user's computers ("put these tabs in a group", "open a Claude in group X", "what's open in Tabby", "tell the Claude on my laptop…").
+description: Open, list and move Tabby terminal tabs in tab groups (the tabby-groups Tabby plugin). Use when the user asks to open a Claude Code or shell session in a Tabby tab or group, to see which tabs and groups are open or which Claude tabs wait on them ("what's waiting on me", "what needs me"), or to put tabs in a group or take them out, or to wake a session in another tab after writing it a file, or to message a Claude chat on another of the user's computers ("put these tabs in a group", "open a Claude in group X", "what's open in Tabby", "tell the Claude on my laptop…").
 ---
 
 # Tabby tab groups
@@ -20,6 +20,16 @@ node <plugin>/scripts/tabby.mjs list
 ```
 
 Each group has `id`, `name`, `path` (for example `tooling/owners`), `parent` (the parent's name), `parentId`, `color`, `collapsed`, `pinned`, `tabs` (`title`, 0-based `index`), and `needsYou` / `busy` counts of Claude Code tabs. A tab's number in the side bar is `index + 1`.
+
+## What is waiting on the user
+
+For "what's waiting on me" or "what needs me":
+
+```sh
+node <plugin>/scripts/tabby.mjs waiting
+```
+
+It lists every Claude tab waiting on the user, oldest first: `blocked` on a menu or a permission, `asking` a question in its reply, or `needsYou` (finished, and the user has not looked yet). Each has `n` (its side-bar number), `group`, `tab`, `waitingFor` (for example `12m`), and `needs`, one line from its transcript: the pending question or tool call, or the last line of its reply. Show the user `summary`, one line per tab.
 
 ## Open a tab in a group
 
