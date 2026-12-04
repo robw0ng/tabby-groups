@@ -29,7 +29,10 @@ function findCode (env = process.env, isWin = process.platform === 'win32') {
  * `act`: { files(dir), open(dir), code(dir), rename(), pin(), duplicate(), copy(text), close() }.
  */
 function smallMenu ({ cwd, files, code, manager = 'Explorer', pinned, closable = true, toGroup, group, sleep, moveToWindow, more }, act) {
+    // On a sleeping tab, Wake is what the user came for: first.
+    const wake = sleep?.label === 'Wake'
     return [
+        ...wake ? [sleep, { type: 'separator' }] : [],
         {
             label: 'Open in',
             enabled: !!cwd,
@@ -45,7 +48,7 @@ function smallMenu ({ cwd, files, code, manager = 'Explorer', pinned, closable =
         { label: pinned ? 'Unpin' : 'Pin', click: () => act.pin() },
         { label: 'Duplicate', click: () => act.duplicate() },
         { label: 'Copy path', enabled: !!cwd, click: () => act.copy(cwd) },
-        ...sleep ? [sleep] : [],
+        ...sleep && !wake ? [sleep] : [],
         { type: 'separator' },
         ...group ? [group, { type: 'separator' }] : [],
         ...moveToWindow ? [moveToWindow] : [],
@@ -64,6 +67,7 @@ function smallMenu ({ cwd, files, code, manager = 'Explorer', pinned, closable =
  */
 function groupMenu ({ color, colors, shut, pinned, parent, targets, hasTabs, sleepable = 0, sleeping = 0 }, act) {
     return [
+        ...sleeping ? [{ label: 'Wake group', click: () => act.wake() }, { type: 'separator' }] : [],
         {
             label: 'Color',
             submenu: [{ name: 'No color', value: null }, ...colors].map(c => ({
@@ -82,7 +86,6 @@ function groupMenu ({ color, colors, shut, pinned, parent, targets, hasTabs, sle
             ],
         }] : [],
         ...sleepable ? [{ label: 'Sleep group', click: () => act.sleep() }] : [],
-        ...sleeping ? [{ label: 'Wake group', click: () => act.wake() }] : [],
         { type: 'separator' },
         { label: parent ? 'Ungroup (move up a level)' : 'Ungroup', click: () => act.ungroup() },
         hasTabs ? { label: 'Close group', click: () => act.close() } : { label: 'Delete group', click: () => act.remove() },
