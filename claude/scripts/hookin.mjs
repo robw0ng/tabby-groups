@@ -1,6 +1,7 @@
 // Shared by the Claude Code hooks (hook.mjs, and asking/inbox/compacting.mjs run on their own): the hook's JSON input.
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { Worker } from 'node:worker_threads';
 
 /**
  * The hook's input from stdin, or null. A hook left running holds the session ("running stop hooks"), and a stdin that
@@ -28,6 +29,15 @@ export function isMain (url) {
   } catch {
     return false;
   }
+}
+
+/**
+ * Ends the process at 4 s even if it is stuck in a synchronous call, which stops its own timers (readHook's 3 s exit
+ * among them): on Windows a write to a pipe nobody reads blocks, and a hook outlived its Claude that way. A worker
+ * thread has timers of its own. Started only before such a write, as a thread costs a few ms on every hook.
+ */
+export function guard () {
+  new Worker(`setTimeout(() => process.kill(${process.pid}), 4000)`, { eval: true }).unref();
 }
 
 /** A session id as Claude Code sends it, or null. */

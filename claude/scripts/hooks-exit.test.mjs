@@ -90,6 +90,41 @@ check('hook.mjs on PreCompact: records the compaction and leaves the question al
 r = await run('hook.mjs', { session_id: id, hook_event_name: 'Stop' });
 check('hook.mjs on Stop: clears the compaction and the question', r.code === 0 && !fs.existsSync(compactFile2) && !fs.existsSync(askingFile), { r });
 
+// A pile of messages: at most MAX_CHARS of them per hook; the rest stay in the inbox, in order, for the next take.
+const big = 'x'.repeat(20000);
+fs.writeFileSync(path.join(inbox, id + '.jsonl'), [1, 2, 3].map((n) => JSON.stringify({ text: n + big, at: n })).join('\n') + '\n');
+r = await run('hook.mjs', { session_id: id, hook_event_name: 'UserPromptSubmit' });
+context = null;
+try { context = JSON.parse(r.out).hookSpecificOutput.additionalContext; } catch { }
+const left = fs.readFileSync(path.join(inbox, id + '.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l).text[0]);
+check('a pile of messages: one hook takes what fits, the rest wait in order', r.code === 0 && context?.includes('1' + big) && !context.includes('2' + big) && left.join() === '2,3', { code: r.code, left });
+check('and nothing is left half-taken', !fs.readdirSync(inbox).some((f) => f.endsWith('.taking')));
+
+// A take left by a hook that was killed before its output was written (a dead pid in the name) comes first next time.
+fs.writeFileSync(path.join(inbox, id + '.jsonl'), JSON.stringify({ text: 'new', at: 5 }) + '\n');
+fs.writeFileSync(path.join(inbox, `${id}.jsonl.999999.taking`), JSON.stringify({ text: 'kept', at: 4 }) + '\n');
+fs.rmSync(path.join(inbox, id + '.jsonl'), { force: true });
+fs.writeFileSync(path.join(inbox, id + '.jsonl'), JSON.stringify({ text: 'new', at: 5 }) + '\n');
+r = await run('hook.mjs', { session_id: id, hook_event_name: 'UserPromptSubmit' });
+context = null;
+try { context = JSON.parse(r.out).hookSpecificOutput.additionalContext; } catch { }
+check('a killed hook\'s take is delivered first, then removed', r.code === 0 && /kept\n\nnew$/.test(context ?? '') && !fs.readdirSync(inbox).some((f) => f.endsWith('.taking')), { r, files: fs.readdirSync(inbox) });
+
+// One message longer than a hook takes: its start, and the whole in a file it names.
+fs.writeFileSync(path.join(inbox, id + '.jsonl'), JSON.stringify({ text: 'y'.repeat(40000) + 'END', at: 6 }) + '\n');
+r = await run('hook.mjs', { session_id: id, hook_event_name: 'UserPromptSubmit' });
+context = null;
+try { context = JSON.parse(r.out).hookSpecificOutput.additionalContext; } catch { }
+const wholeFile = context?.match(/whole message is in (.+)\]$/)?.[1];
+check('a very long message: cut, with the whole kept in a file', r.code === 0 && wholeFile && fs.readFileSync(wholeFile, 'utf8').endsWith('END'), { code: r.code, wholeFile });
+
+// A hook blocked in a synchronous call (as a write to a pipe nobody reads blocks on Windows) stops its own 3 s timer:
+// the worker-thread guard ends it anyway. A script that reads its input, then never returns.
+const stuck = path.join(cfg, 'stuck.mjs');
+fs.writeFileSync(stuck, `import { readHook, guard } from ${JSON.stringify(new URL('./hookin.mjs', import.meta.url).href)}; await readHook(); guard(); for (;;) { }`);
+r = await run(stuck, { session_id: id, hook_event_name: 'Stop' });
+check('a hook stuck in a synchronous call still ends, by the guard', r.ms < 7000 && r.code !== null, r);
+
 fs.rmSync(cfg, { recursive: true, force: true });
 console.log(bad ? `${bad} failed` : 'all passed');
 process.exit(bad ? 1 : 0);
