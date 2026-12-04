@@ -158,4 +158,11 @@ function createAgent ({ app, top, queueRender, inspect, isDisposed }) {
     return { updateAgent, readAsking, setAsking, readCompacting, setCompacting, setBackground, markSeen, dispose }
 }
 
-module.exports = { createAgent, isBlocked }
+/**
+ * How long a Claude pane has had nothing for the user, for auto-sleep: since it went idle (`since`), the last typing in
+ * it (`typed`), the last time its tab was on screen (`used`), and never from before this Tabby started (`start`): a
+ * restored tab's clock starts at the restore.
+ */
+const idleFor = ({ since, typed, used, start }, now = Date.now()) => now - Math.max(since ?? now, typed ?? 0, used ?? 0, start ?? 0)
+
+module.exports = { createAgent, isBlocked, idleFor }

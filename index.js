@@ -6,7 +6,7 @@ const { COLORS, NO_COLOR, tintPct, shaded, ACTIVE_TINT_ADD, CSS } = require('./s
 const { resumeCommand } = require('./resume')
 const { SHELLS, APPS, CLAUDE_TITLE, shellOf, claudeSessionId, processList, osCwd, promptCwd, taskShells } = require('./processes')
 const { createButtons } = require('./buttons')
-const { createAgent, isBlocked } = require('./agent')
+const { createAgent, isBlocked, idleFor } = require('./agent')
 const { createInbox, whyNotReady, emptyPrompt } = require('./inbox')
 const { createTooltip } = require('./tooltip')
 const { renderSettings } = require('./settings')
@@ -79,7 +79,7 @@ function install (injector) {
     }
     // Set by dispose(). Work still in flight (a process-tree read, a shell wait) must not draw over the next install.
     let disposed = false
-    const inbox = createInbox({ app, isDisposed: () => disposed, queueRender: pane => queueRow(pane) })
+    const inbox = createInbox({ app, isDisposed: () => disposed, queueRender: pane => queueRow(pane), screenOf: pane => screenOf(pane, 15) })
     const tint = g => g.color ?? NO_COLOR
     /** How many levels in a row, up from this group, share their parent's colour: the number of shading steps. */
     const shadeOf = g => {
@@ -1535,8 +1535,8 @@ function install (injector) {
             }
         }
         if (token && tab.__tgSleep && options?.includeState) {
-            const { resume, cwd, title, at, auto } = tab.__tgSleep
-            token.tabbySleep = { resume, cwd, title, at, auto }
+            const { resume, cwd, title, at, auto, ownTitle } = tab.__tgSleep
+            token.tabbySleep = { resume, cwd, title, at, auto, ownTitle }
         }
         // A split tab saves each pane through this same function, so a pane carries its own folder and resume command.
         // Tabby saves the folder it guesses from the output (any path the shell or Claude printed); the folder line wins.
@@ -1577,8 +1577,8 @@ function install (injector) {
             }
         }
         if (params && typeof token.tabbySleep?.resume === 'string') {
-            const { resume, cwd = null, title = null, at = Date.now(), auto = false } = token.tabbySleep
-            params.inputs.__tgSleep = { resume, cwd, title, at, auto }
+            const { resume, cwd = null, title = null, at = Date.now(), auto = false, ownTitle = false } = token.tabbySleep
+            params.inputs.__tgSleep = { resume, cwd, title, at, auto, ownTitle }
         }
         if (params && typeof token.tabbyResume === 'string' && !token.tabbySleep) {
             params.inputs.__tgResume = token.tabbyResume
@@ -1896,12 +1896,12 @@ function install (injector) {
         if (disposed || !(autoSleepHours > 0) || (isMain && !recovery.enabled)) {
             return
         }
-        const idleFor = (agent, pane, tab) => Date.now() - Math.max(agent.since ?? Date.now(), pane.__tgTyped ?? 0, tab.__tgUsedAt ?? 0)
+        const idle = (agent, pane, tab) => idleFor({ since: agent.since, typed: pane.__tgTyped, used: tab.__tgUsedAt, start: performance.timeOrigin })
         for (const tab of app.tabs.filter(t => t !== app.activeTab && !t.pinned && !t.__tgPinned && !chainOf(t.__tg).some(g => g.pinned))) {
             for (const pane of panesOf(tab)) {
                 const agent = pane.__tgInfo?.agent
                 if (disposed || pane.__tgInfo?.kind !== 'claude' || pane.__tgSleep || agent?.state !== 'waiting' || agent.asking
-                    || agent.needsYou || agent.compacting || agent.background || idleFor(agent, pane, tab) < autoSleepHours * 3600000) {
+                    || agent.needsYou || agent.compacting || agent.background || idle(agent, pane, tab) < autoSleepHours * 3600000) {
                     continue
                 }
                 if (!await sleepPane(pane) && pane.__tgSleep) {
@@ -2054,7 +2054,15 @@ function install (injector) {
         info.kind = user?.kind ?? app ?? (claudeByTitle ? 'claude' : null) ?? shell ?? profileKind(term)
         const sleep = term.__tgSleep
         if (sleep && procs.length && (info.kind === 'claude' ? sleep.waking : sleep.exiting)) {
-            info.kind === 'claude' ? delete term.__tgSleep : delete sleep.exiting
+            if (info.kind === 'claude') {
+                // Claude names its tab again, unless the user renamed it meanwhile.
+                if (sleep.ownTitle && term.customTitle === sleep.title) {
+                    term.setCustomTitle?.('')
+                }
+                delete term.__tgSleep
+            } else {
+                delete sleep.exiting
+            }
             queueRow(term)
         }
         updateAgent(term)
@@ -2135,6 +2143,7 @@ function install (injector) {
             term.__tgWatched = true
             // Until the shell runs, show the folder Tabby will start it in (a restored tab's last folder).
             term.__tgInfo ??= { kind: profileKind(term), cwd: term.profile?.options?.cwd || null }
+            keepSleepTitle(term)
             if (term.__tgResume) {
                 resumeLater(term, term.__tgResume)
                 delete term.__tgResume
@@ -3194,6 +3203,7 @@ function install (injector) {
             return reason
         }
         pane.__tgSleep = { resume: info.resume, cwd: info.cwd ?? null, title: titleOf(pane), at: Date.now(), exiting: true }
+        keepSleepTitle(pane)
         queueRow(pane)
         // The internal path for /exit; tab-cmd's public commands stay /compact and /rename.
         await inbox.typeIn(pane, '/exit')
@@ -3211,6 +3221,17 @@ function install (injector) {
             }
         }, 15000)
         return null
+    }
+    /**
+     * A sleeping pane shows the Claude title it had (its shell would name it after pwsh.exe): as its custom title, which
+     * Tabby saves, so it holds through a restart. Only when the user set none; ownTitle marks it as the plugin's to clear.
+     */
+    function keepSleepTitle (pane) {
+        const sleep = pane.__tgSleep
+        if (sleep?.title && !pane.customTitle) {
+            pane.setCustomTitle?.(sleep.title)
+            sleep.ownTitle = true
+        }
     }
     /** Wakes one sleeping pane: its resume command, typed into its shell once ready; null when started, else why not. */
     async function wakePane (pane, { selected = false } = {}) {

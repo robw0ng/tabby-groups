@@ -8,6 +8,13 @@ const assert = require('assert')
     assert.strictEqual(isBlocked({ kind: 'permission', since: 1 }), true, 'a permission prompt blocks')
     assert.strictEqual(isBlocked({ kind: 'question', since: 1, source: 'text' }), false, 'a question in the text only waits')
     assert.strictEqual(isBlocked(null), false, 'nothing asked')
+    // Auto-sleep's clock: the latest of going idle, typing, the tab on screen, and this Tabby's start.
+    const { idleFor } = require('./agent')
+    const h = 3600000
+    assert.strictEqual(idleFor({ since: 0, start: 0 }, 4 * h), 4 * h)
+    assert.strictEqual(idleFor({ since: 0, typed: 3 * h, used: 2 * h, start: 0 }, 4 * h), h, 'typed an hour ago')
+    assert.strictEqual(idleFor({ since: 0, used: 3.5 * h }, 4 * h), 0.5 * h, 'on screen half an hour ago')
+    assert.strictEqual(idleFor({ since: 0, start: 3 * h }, 4 * h), h, 'idle before a restart does not count')
 }
 const fs = require('fs')
 const os = require('os')
@@ -55,7 +62,9 @@ function pane (state, extra = {}) {
 }
 
 ;(async () => {
-    const inbox = createInbox({ app: {}, isDisposed: () => false })
+    // Claude's idle box on every pane's screen, unless a pane says otherwise (its __screen).
+    const box = ['─'.repeat(40), '❯ ', '─'.repeat(40)]
+    const inbox = createInbox({ app: {}, isDisposed: () => false, screenOf: p => p.__screen === undefined ? box : p.__screen })
     try {
         // Busy: queued only, nothing typed.
         const busy = pane('busy')
@@ -139,6 +148,27 @@ function pane (state, extra = {}) {
         old.sendInput('\x1b[I')
         assert.ok(!old.__tgDraft, 'the old wrapper set a draft')
         assert.deepStrictEqual(old.sent, ['\x1b[I'])
+
+        // The nudge goes only into a drawn, empty input box: a resumed Claude shows its idle title before its box takes
+        // keys. No screen, or not the box yet: nothing typed, and it looks again later.
+        for (const screen of [null, ['  Loading…']]) {
+            const starting = pane('waiting')
+            starting.__screen = screen
+            inbox.watchInput(starting)
+            await inbox.onAgent(starting)
+            assert.deepStrictEqual(starting.sent, [], 'no box on screen: no nudge')
+            assert.strictEqual(starting.__tgNudged, undefined, 'and not marked done')
+            starting.__screen = box
+            await inbox.onAgent(starting)
+            await wait(200)
+            assert.ok(starting.sent[0]?.startsWith(NUDGE), 'the box is up: nudged')
+        }
+        // A sleeping tab: no nudge into its shell; it comes once the tab is awake.
+        const asleep = pane('waiting')
+        asleep.__tgSleep = { resume: 'claude --resume ' + id }
+        inbox.watchInput(asleep)
+        await inbox.onAgent(asleep)
+        assert.deepStrictEqual(asleep.sent, [])
 
         // No session id: not queued, so say() types it as before.
         const unknown = pane('waiting')

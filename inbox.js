@@ -13,7 +13,8 @@ const NUDGE = '[tabby inbox] new messages'
 const inboxDir = path.join(process.env.CLAUDE_CONFIG_DIR || path.join(require('os').homedir(), '.claude'), 'tabby-groups', 'inbox')
 const fileOf = id => path.join(inboxDir, id + '.jsonl')
 
-function createInbox ({ app, isDisposed, queueRender = () => {} }) {
+/** `screenOf(pane)`: its last screen lines, to see Claude's input box (index.js); none: the nudge waits for a screen. */
+function createInbox ({ app, isDisposed, queueRender = () => {}, screenOf = () => null }) {
     const timers = new Map()
 
     /** Notes when anyone types into the pane (Tabby's keys and tabby-remote's both go through sendInput), and a draft. */
@@ -94,7 +95,8 @@ function createInbox ({ app, isDisposed, queueRender = () => {} }) {
         const quietFor = Date.now() - (pane.__tgTyped ?? 0)
         // A menu or a permission prompt takes keys as answers; a question asked in plain text waits at a normal prompt.
         const answering = agent?.asking && agent.asking.source !== 'text'
-        if (agent?.state !== 'waiting' || answering || pane.__tgDraft) {
+        // A sleeping tab gets it once awake (onAgent then).
+        if (pane.__tgSleep || agent?.state !== 'waiting' || answering || pane.__tgDraft) {
             return
         }
         // Another sender is typing: look again once it is done.
@@ -103,6 +105,16 @@ function createInbox ({ app, isDisposed, queueRender = () => {} }) {
         }
         if (quietFor < QUIET_MS) {
             return flushLater(pane, QUIET_MS - quietFor)
+        }
+        // Only into Claude's own input box, drawn and empty: a resumed Claude shows its idle title before its box takes
+        // keys, and keys typed then were lost with the nudge marked done. Looks again for about a minute.
+        if (pane.__tgNudgeFor !== change) {
+            pane.__tgNudgeFor = change
+            pane.__tgNudgeTries = 0
+        }
+        if (!emptyPrompt(screenOf(pane))) {
+            pane.__tgNudgeTries++
+            return pane.__tgNudgeTries <= 20 ? flushLater(pane) : undefined
         }
         pane.__tgNudged = change
         await typeIn(pane, `${NUDGE} (in your context; if not, read ${fileOf(id)})`)
