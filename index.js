@@ -293,12 +293,37 @@ function install (injector) {
             closing.delete(g)
         }
     }
+    // An agent tab is busy while its agent works (the agent itself is always a running command); any other tab while
+    // it runs a command, as Tabby's own close asks.
+    const busyPane = async p => p.__tgInfo?.agent ? p.__tgInfo.agent.state === 'busy' : !!(await p.session?.getChildProcesses?.().catch(() => null))?.length
+    /*
+     * Closing the window (quitting) asks once, not Tabby's question per terminal with a running command (every Claude tab).
+     * Tabby saved the tabs before this, so they come back after a restart. Other tabs keep their own close check.
+     */
+    app.closeAllTabs = async function () {
+        const panes = this.tabs.flatMap(t => t.getAllTabs?.() ?? [t])
+        const busy = (await Promise.all(panes.map(busyPane))).filter(Boolean).length
+        if (busy) {
+            const { response } = await injector.get(core.PlatformService).showMessageBox({
+                type: 'warning', message: `Close the window? ${busy} ${busy === 1 ? 'tab is' : 'tabs are'} busy.`, buttons: ['Close', 'Cancel'], defaultId: 0, cancelId: 1,
+            })
+            if (response !== 0) {
+                return false
+            }
+        }
+        for (const tab of this.tabs) {
+            if (!(tab.getAllTabs?.() ?? [tab]).every(p => p.session) && !await tab.canClose()) {
+                return false
+            }
+        }
+        for (const tab of this.tabs) {
+            tab.destroy(true)
+        }
+        return true
+    }
     async function closeTabsOf (g) {
         const name = g.name
         const tabs = subtree(g.id)
-        // An agent tab is busy while its agent works (the agent itself is always a running command); any other tab while
-        // it runs a command, as Tabby's own close asks.
-        const busyPane = async p => p.__tgInfo?.agent ? p.__tgInfo.agent.state === 'busy' : !!(await p.session?.getChildProcesses?.().catch(() => null))?.length
         const busy = (await Promise.all(tabs.map(async t => (await Promise.all((t.getAllTabs?.() ?? [t]).map(busyPane))).some(Boolean)))).filter(Boolean).length
         const pinned = tabs.filter(t => t.pinned || t.__tgPinned).length
         if (busy || pinned) {
@@ -807,8 +832,25 @@ function install (injector) {
     let topButtonsKey = null
     let topButtons = []
     const parsedHtml = html => Object.assign(document.createElement('div'), { innerHTML: html ?? '' }).innerHTML
+    /*
+     * A mid-width side bar (styles.js) leaves the search room by folding the top row's buttons into one +, which opens
+     * the new-tab picker, as a right-click on the bar's free space does (onBarContextMenu: the bar is the target).
+     */
+    const PLUS_ICON = '<svg viewBox="0 0 448 512" width="14" height="14"><path fill="currentColor" d="M432 256c0 8.8-7.2 16-16 16H240v176c0 8.8-7.2 16-16 16s-16-7.2-16-16V272H32c-8.8 0-16-7.2-16-16s7.2-16 16-16h176V64c0-8.8 7.2-16 16-16s16 7.2 16 16v176h176c8.8 0 16 7.2 16 16z"/></svg>'
+    const moreButton = Object.assign(document.createElement('button'), { className: 'btn btn-secondary btn-tab-bar tg-more', innerHTML: PLUS_ICON })
+    moreButton.dataset.tgTip = moreButton.ariaLabel = 'New tab'
+    moreButton.addEventListener('click', () => {
+        const r = moreButton.getBoundingClientRect()
+        moreButton.closest('.tab-bar')?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left, clientY: r.bottom + 2 }))
+    })
     function mountTopButtons (vertical) {
         const top = vertical && document.querySelector('.tab-bar > .tabs + .btn-group')
+        // First, not last: the check below keeps topButtonsEl last, and moving either would wake the observer again.
+        if (!top) {
+            moreButton.remove()
+        } else if (top.firstElementChild !== moreButton) {
+            top.prepend(moreButton)
+        }
         const providers = injector.get(core.ConfigService).enabledServices(injector.get(core.ToolbarButtonProvider, []))
         topButtons = !top ? [] : providers.flatMap(p => {
             try {
@@ -1381,7 +1423,8 @@ function install (injector) {
     const { hideTip } = tooltip
 
     function openViaPlus (group) {
-        const plus = document.querySelector('.tab-bar > .tabs + .btn-group button')
+        // Tabby's own +, not tabby-groups' folded one (moreButton), which sits first.
+        const plus = document.querySelector('.tab-bar > .tabs + .btn-group button:not(.tg-more)')
         if (!plus) {
             return
         }
@@ -2886,6 +2929,8 @@ function install (injector) {
         clearTimeout(foldTimer)
         document.querySelectorAll('.tg-anim').forEach(e => e.classList.remove('tg-anim'))
         topButtonsEl.remove()
+        moreButton.remove()
+        delete app.closeAllTabs
         document.querySelectorAll('.tg-moved').forEach(e => e.classList.remove('tg-moved'))
         windowsApi.dispose()
         style.remove()

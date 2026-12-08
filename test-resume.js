@@ -30,5 +30,11 @@ const posixCases = [
   ['/Users/me/.local/bin/claude --resume abc --add-dir /Users/me/repo', 'claude --resume abc --add-dir /Users/me/repo'],
 ]
 for (const [raw, want] of posixCases) { const got = posix(raw); if (got !== want) { bad++; console.log('FAIL posix', raw, '\n  got ', got, '\n  want', want) } }
+// The macOS native claude shows its version as the process name; its command line still names it. A folder named claude does not.
+const isClaude = require('./processes').APPS.find(([k]) => k === 'claude')[1]
+for (const [p, want] of [[{ name: '2.1.339', cmd: 'claude --continue' }, true], [{ name: '2.1.339', cmd: '/users/me/.local/bin/claude' }, true],
+    [{ name: 'node', cmd: 'node /users/me/claude/x.js' }, false]]) {
+    if (isClaude(p) !== want) { bad++; console.log('FAIL claude process', p.cmd) }
+}
 console.log(bad ? bad + ' failed' : 'all ' + (cases.length + posixCases.length + idCases.length) + ' passed')
 if (bad) process.exitCode = 1

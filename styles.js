@@ -289,6 +289,8 @@ app-root .tab-bar .tabs > tab-header.tg-sleeping > .name, app-root .tab-bar .tab
 .tg-buttons { display: flex; flex: none; }
 /* A tgTop toolbar button: its own button in the top row, and Tabby's copy in the bottom bar hidden. */
 .tg-top-buttons { display: contents; }
+/* !important: Tabby's .btn-tab-bar sets display itself. */
+.tab-bar > .tabs + .btn-group > .tg-more { display: none !important; }
 .tg-moved { display: none !important; }
 .tg-buttons > .btn { height: 38px; }
 .tg-button { display: flex; align-items: center; justify-content: center; gap: 6px; }
@@ -434,6 +436,11 @@ body.tg-tab-drag .tabs > tab-header.cdk-drag-placeholder > * { opacity: 0.45; }
     .tabs-on-left .tabs > tab-header.tg-two-line, .tabs-on-right .tabs > tab-header.tg-two-line { flex-basis: var(--tabs-height) !important; }
     .tabs-on-left .tabs > tab-header.tg-member.tg-last.tg-two-line, .tabs-on-right .tabs > tab-header.tg-member.tg-last.tg-two-line { flex-basis: calc(var(--tabs-height) + var(--tg-gap)) !important; }
     .tg-header, .tg-inner { justify-content: center; padding-left: 0 !important; padding-right: 0 !important; }
+}
+/* Mid width: the search keeps the row and the top buttons fold into one + with a menu (index.js moreButton). */
+@container tg-side (min-width: 130px) and (max-width: 279px) {
+    .tab-bar > .tabs + .btn-group > :not(.tg-more) { display: none !important; }
+    .tab-bar > .tabs + .btn-group > .tg-more { display: inline-flex !important; align-items: center; justify-content: center; }
 }
 @container tg-side (max-width: 71px) {
     .tabs > tab-header > .index { display: none !important; }

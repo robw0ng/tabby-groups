@@ -13,7 +13,7 @@ const only = opt('only', null);   // 'shell-integration': skip the config settin
 const MANUAL = `Tabby is not running with --remote-debugging-port=${port}. Set these by hand in Tabby's Settings:
   - Window → Tabs → Tabs location: Left (or Right)
   - Profiles & connections → Default profile: ${process.platform === 'win32' ? 'PowerShell Core (PowerShell 7)' : 'zsh'}
-  - Color scheme: deep (only if it is still "Tabby Default")
+${process.platform === 'darwin' ? '  - Appearance → Window frame: Native (macOS)\n' : ''}  - Color scheme: deep (only if it is still "Tabby Default")
   - Appearance → Custom CSS: add  .activity-indicator { display: none !important; }
   - Application → Shell integration: on ("Open Tabby here" in the Explorer / Finder right-click menu)`;
 
@@ -49,6 +49,12 @@ const apply = async (dryRun, only) => {
     ? p.id === 'local:powershell-core' : /(^|\/)zsh$/.test(p.options?.command ?? '')));
   const profile = s.terminal.profile;
   set('default profile', profile, profile && profile !== d.terminal.profile ? profile : want?.id ?? profile, () => { s.terminal.profile = want.id; });
+
+  // macOS: native title bar, so the window can be dragged by its top edge when the tabs are on the side.
+  if (process.platform === 'darwin') {
+    const frame = s.appearance.frame;
+    set('window frame', frame, frame === d.appearance.frame ? 'native' : frame, () => { s.appearance.frame = 'native'; });
+  }
 
   const scheme = s.terminal.colorScheme?.name;
   const deep = scheme === d.terminal.colorScheme.name

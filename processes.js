@@ -8,7 +8,8 @@ try {
 const SHELLS = { 'pwsh.exe': 'pwsh', 'powershell.exe': 'powershell', 'cmd.exe': 'cmd', 'bash.exe': 'bash', 'wsl.exe': 'wsl', pwsh: 'pwsh', bash: 'bash', zsh: 'bash', fish: 'bash', sh: 'bash' }
 // First match wins over every process under the shell. AI CLIs come first, so one running on Node is not shown as Node.js.
 const APPS = [
-    ['claude', p => p.name.startsWith('claude') || p.cmd.includes('@anthropic-ai/claude-code')],
+    // macOS: the native claude renames its process to its version ("2.1.339"), so its command line names it.
+    ['claude', p => p.name.startsWith('claude') || p.cmd.includes('@anthropic-ai/claude-code') || /^(\S*[\\/])?claude(\.exe)?(\s|$)/.test(p.cmd)],
     ['codex', p => p.name.startsWith('codex') || p.cmd.includes('@openai/codex')],
     ['gemini', p => p.name.startsWith('gemini') || p.cmd.includes('@google/gemini-cli')],
     ['nvim', p => p.name.startsWith('nvim')],

@@ -86,8 +86,16 @@ On macOS, a Dock or Finder start passes no flags. This makes a small app, "Tabby
 
 ```sh
 mkdir -p "$HOME/Applications"
-osacompile -o "$HOME/Applications/Tabby (port 9222).app" -e 'do shell script "open -a Tabby --args --remote-debugging-port=9222"'
+app="$HOME/Applications/Tabby (port 9222).app"
+osacompile -o "$app" -e 'do shell script "open -a Tabby --args --remote-debugging-port=9222"'
+# Tabby's icon instead of the script icon: Assets.car and CFBundleIconName would win over applet.icns. Re-sign after the edit.
+cp /Applications/Tabby.app/Contents/Resources/icon.icns "$app/Contents/Resources/applet.icns"
+rm -f "$app/Contents/Resources/Assets.car"
+/usr/libexec/PlistBuddy -c "Delete :CFBundleIconName" "$app/Contents/Info.plist" 2>/dev/null
+codesign -f -s - "$app" && touch "$app"
 ```
+
+Then swap the Dock icons: right-click Tabby in the Dock → Options → uncheck Keep in Dock, and drag the new app into the Dock. While Tabby runs, its own icon still shows beside it (macOS shows the running app).
 
 The flag works only when Tabby starts. If Tabby already runs, quit it (Cmd+Q) first.
 
