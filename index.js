@@ -1512,6 +1512,52 @@ function install (injector) {
     // Tabby's own tab-menu actions, made group-aware in the side bar: Rename edits in place (also Tabby's rename hotkey),
     // Duplicate keeps the copy in the original's group, and Pin on a grouped tab pins it inside its group.
     const sideBar = () => !!document.querySelector('.tabs-on-left, .tabs-on-right')
+
+    /*
+     * Tabby's broadcast (tabby-terminal's multifocus: "Focus all tabs", Ctrl+Alt+Shift+I) types every key and paste into
+     * every terminal of the window, until its tab loses focus or a click lands in its terminal. While it is on, the side
+     * bar says so in a red bar, and any click in the side bar ends it. Tabby's own service, watched through its start
+     * and cancel.
+     */
+    let multifocus = null
+    try {
+        multifocus = injector.get(require('tabby-terminal').MultifocusService)
+    } catch { }
+    // Its two menu items, in any language: the ones whose click calls the multifocus service.
+    const isBroadcastItem = i => ['Focus all tabs', 'Focus all panes'].includes(i.label) || /multifocus/.test(String(i.click))
+    const broadcastOn = () => !!multifocus?.inputSubscription
+    const broadcastEl = Object.assign(document.createElement('div'), { className: 'tg-broadcast', textContent: 'Broadcast on: every key goes to every tab. Click to stop' })
+    function showBroadcast () {
+        const bar = document.querySelector('.tabs-on-left > .tab-bar, .tabs-on-right > .tab-bar')
+        if (!disposed && broadcastOn() && bar) {
+            if (broadcastEl.parentElement !== bar) {
+                bar.prepend(broadcastEl)
+            }
+        } else {
+            broadcastEl.remove()
+        }
+    }
+    const origStart = multifocus?.start
+    const origCancel = multifocus?.cancel
+    if (multifocus && origStart && origCancel) {
+        multifocus.start = function (...a) {
+            const r = origStart.apply(this, a)
+            showBroadcast()
+            return r
+        }
+        multifocus.cancel = function (...a) {
+            const r = origCancel.apply(this, a)
+            showBroadcast()
+            return r
+        }
+    }
+    // Any press in the side bar (a tab, a header, the bar itself) ends it, before the press does anything else.
+    const onBroadcastPress = e => {
+        if (broadcastOn() && e.target.closest?.('.tabs-on-left > .tab-bar, .tabs-on-right > .tab-bar')) {
+            multifocus.cancel()
+        }
+    }
+    document.addEventListener('pointerdown', onBroadcastPress, true)
     const origRename = app.renameTab
     const origDuplicate = app.duplicateTab
     const origTogglePin = app.toggleTabPinned
@@ -1980,10 +2026,13 @@ function install (injector) {
     let codeExe
     if (origBuildMenu) {
         TabHeader.prototype.buildContextMenu = async function () {
-            const full = await origBuildMenu.call(this)
+            let full = await origBuildMenu.call(this)
             if (disposed || !smallTabMenu || !sideBar()) {
                 return full
             }
+            // Tabby's broadcast types every key into every terminal of the window, Ctrl+C too: one stray click there
+            // killed a group's Claudes. Its hotkey stays.
+            full = full.filter(i => !isBroadcastItem(i))
             const tab = top(this.tab)
             const info = (tab.getFocusedTab?.() ?? tab.getAllTabs?.()[0] ?? tab).__tgInfo
             const cwd = info?.cwd && require('fs').existsSync(info.cwd) ? info.cwd : null
@@ -2912,6 +2961,12 @@ function install (injector) {
         window.removeEventListener('tabby-remote:presence', onPresence)
         window.removeEventListener('focus', onWindowFocus)
         document.removeEventListener('dblclick', onTabDblClick, true)
+        document.removeEventListener('pointerdown', onBroadcastPress, true)
+        if (multifocus && origStart && origCancel) {
+            multifocus.start = origStart
+            multifocus.cancel = origCancel
+        }
+        broadcastEl.remove()
         document.removeEventListener('dblclick', onBarDblClick, true)
         document.removeEventListener('contextmenu', onBarContextMenu, true)
         closePicker?.()

@@ -309,6 +309,17 @@ app-root .tab-bar .tabs > tab-header.tg-sleeping > .name, app-root .tab-bar .tab
 .tg-button.tg-running > :first-child { animation: tg-spin 1s linear infinite; }
 .tg-button.tg-running::after { display: none; }
 /* The result of a background button run, above the toolbar. */
+/*
+ * Tabby's broadcast is on: a red bar over the sticky top row of the side bar (the grid above), so it stays in view while
+ * the tabs scroll; a click anywhere in the side bar ends it.
+ */
+.tabs-on-left > .tab-bar > .tg-broadcast, .tabs-on-right > .tab-bar > .tg-broadcast {
+    grid-row: 1; grid-column: 1 / -1; position: sticky; top: 0; z-index: 3; align-self: center;
+}
+.tg-broadcast {
+    margin: 4px 6px; padding: 6px 8px; border-radius: 4px; background: #c62828; color: #fff;
+    font-size: 12px; font-weight: 600; text-align: center; cursor: pointer; user-select: none;
+}
 .tg-toast {
     position: fixed; z-index: 1000; min-width: 220px; padding: 10px 12px; border-radius: 8px;
     background: var(--theme-bg-more, #1e1e1e); color: var(--theme-fg, #ddd); border: 1px solid rgba(127, 127, 127, .3);
