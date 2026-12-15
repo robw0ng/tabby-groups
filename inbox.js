@@ -54,7 +54,10 @@ function createInbox ({ app, isDisposed, queueRender = () => {}, screenOf = () =
 
     // One sender at a time per pane: each waits for the one before (text, pause, Enter), so two never interleave.
     // __tgTypingIn counts the senders typing or queued, for the checks that hold back (a nudge, a slash command).
-    const typeIn = (pane, text) => {
+    // `submitted()`: whether the box took it. A Claude that just started took text and Enter as one paste, so the Enter
+    // became a new line and the nudge sat unsent; while it is not taken, Enter goes again, twice at most (an Enter into
+    // an empty box does nothing).
+    const typeIn = (pane, text, { submitted } = {}) => {
         pane.__tgTypingIn = (pane.__tgTypingIn || 0) + 1
         const run = async () => {
             pane.__tgSaying = true
@@ -65,6 +68,24 @@ function createInbox ({ app, isDisposed, queueRender = () => {}, screenOf = () =
                 pane.sendInput('\r')
             } finally {
                 pane.__tgSaying = false
+            }
+            // The user's keys count as theirs again while it waits; one of theirs ends the retries (an Enter now would
+            // send what they typed).
+            const typed = pane.__tgTyped
+            try {
+                for (let retry = 0; submitted && retry < 2; retry++) {
+                    await new Promise(r => setTimeout(r, 1000))
+                    if (submitted() || pane._destroyCalled || pane.__tgTyped !== typed) {
+                        break
+                    }
+                    pane.__tgSaying = true
+                    try {
+                        pane.sendInput('\r')
+                    } finally {
+                        pane.__tgSaying = false
+                    }
+                }
+            } finally {
                 pane.__tgTypingIn--
             }
         }
@@ -117,7 +138,8 @@ function createInbox ({ app, isDisposed, queueRender = () => {}, screenOf = () =
             return pane.__tgNudgeTries <= 20 ? flushLater(pane) : undefined
         }
         pane.__tgNudged = change
-        await typeIn(pane, `${NUDGE} (in your context; if not, read ${fileOf(id)})`)
+        const nudge = `${NUDGE} (in your context; if not, read ${fileOf(id)})`
+        await typeIn(pane, nudge, { submitted: () => !inBox(screenOf(pane), nudge) })
     }
     function flushLater (pane, ms = QUIET_MS) {
         clearTimeout(timers.get(pane))
@@ -153,6 +175,17 @@ function createInbox ({ app, isDisposed, queueRender = () => {}, screenOf = () =
 }
 
 /**
+ * Whether Claude Code's screen (its last lines) still shows `text` typed in its input box: the "❯" line right under
+ * the box's top rule, with the text's start (the box wraps a long one; a sent prompt shown above the box does not
+ * count). Gone once Claude took it. No screen: not known, so taken.
+ */
+function inBox (screen, text) {
+    const start = String(text).replace(/\s+/g, ' ').trim().slice(0, 24)
+    const lines = screen ?? []
+    return !!start && lines.some((l, i) => /^\s*─{8,}/.test(lines[i - 1] ?? '') && /^\s*❯\s/.test(l) && l.replace(/\s+/g, ' ').includes(start))
+}
+
+/**
  * Whether Claude Code's screen (its last lines, top to bottom) shows its input box empty: a line that is only "❯"
  * between two horizontal rules, and no vim normal mode. A picker the user opened (/resume, /model) or text in the box
  * replaces or fills that line.
@@ -184,4 +217,4 @@ function whyNotReady (pane, now = Date.now(), screen) {
                         : !empty ? 'does not show an empty input box (a menu or text is open there)' : null
 }
 
-module.exports = { createInbox, inboxDir, NUDGE, whyNotReady, emptyPrompt }
+module.exports = { createInbox, inboxDir, NUDGE, whyNotReady, emptyPrompt, inBox }

@@ -21,7 +21,7 @@ const os = require('os')
 const path = require('path')
 
 process.env.CLAUDE_CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-inbox-'))
-const { createInbox, inboxDir, NUDGE, whyNotReady, emptyPrompt } = require('./inbox')
+const { createInbox, inboxDir, NUDGE, whyNotReady, emptyPrompt, inBox } = require('./inbox')
 const id = '11111111-2222-3333-4444-555555555555'
 const wait = ms => new Promise(r => setTimeout(r, ms))
 
@@ -163,6 +163,30 @@ function pane (state, extra = {}) {
             await wait(200)
             assert.ok(starting.sent[0]?.startsWith(NUDGE), 'the box is up: nudged')
         }
+        // An Enter the box did not take (a Claude that just started read text and Enter as one paste): pressed again
+        // while the text is still in the box, twice at most; not again once it is gone.
+        assert.strictEqual(inBox(['─'.repeat(9), '❯ [tabby inbox] new messages (in your', '─'.repeat(9)], NUDGE + ' (in your context'), true)
+        assert.strictEqual(inBox(box, NUDGE), false, 'an empty box')
+        assert.strictEqual(inBox(null, NUDGE), false, 'no screen: taken')
+        assert.strictEqual(inBox(['❯ [tabby inbox] new messages (in your', '● ok', ...box], NUDGE + ' (in your context'), false, 'a sent prompt above the box')
+        // The user typing while it waits ends the retries: an Enter then would send their text.
+        const user = { sent: [], sendInput (d) { this.sent.push(d) } }
+        const sending = inbox.typeIn(user, 'hello', { submitted: () => false })
+        await wait(400)
+        user.__tgTyped = Date.now()
+        await sending
+        assert.deepStrictEqual(user.sent, ['hello', '\r'], 'no Enter after the user typed')
+        const stuck = { sent: [], sendInput (d) { this.sent.push(d) } }
+        let takes = 2
+        await inbox.typeIn(stuck, 'hello', { submitted: () => --takes <= 0 })
+        assert.deepStrictEqual(stuck.sent, ['hello', '\r', '\r'], 'taken after one more Enter')
+        const never = { sent: [], sendInput (d) { this.sent.push(d) } }
+        await inbox.typeIn(never, 'hello', { submitted: () => false })
+        assert.deepStrictEqual(never.sent, ['hello', '\r', '\r', '\r'], 'two more Enters at most')
+        const fine = { sent: [], sendInput (d) { this.sent.push(d) } }
+        await inbox.typeIn(fine, 'hello', { submitted: () => true })
+        assert.deepStrictEqual(fine.sent, ['hello', '\r'], 'taken: no more')
+
         // A sleeping tab: no nudge into its shell; it comes once the tab is awake.
         const asleep = pane('waiting')
         asleep.__tgSleep = { resume: 'claude --resume ' + id }

@@ -7,7 +7,7 @@ const { resumeCommand } = require('./resume')
 const { SHELLS, APPS, CLAUDE_TITLE, shellOf, claudeSessionId, processList, osCwd, promptCwd, taskShells } = require('./processes')
 const { createButtons } = require('./buttons')
 const { createAgent, isBlocked, idleFor } = require('./agent')
-const { createInbox, whyNotReady, emptyPrompt } = require('./inbox')
+const { createInbox, whyNotReady, emptyPrompt, inBox } = require('./inbox')
 const { createTooltip } = require('./tooltip')
 const { renderSettings } = require('./settings')
 const { createWindows } = require('./windows')
@@ -3241,7 +3241,7 @@ function install (injector) {
             return { ok: false, why: `"${titleOf(pane)}" ${reason}` }
         }
         const typed = `/${command}${text ? ' ' + text : ''}`
-        await inbox.typeIn(pane, typed)
+        await inbox.typeIn(pane, typed, { submitted: () => !inBox(screenOf(pane, 15), typed) })
         // Counts as typing for the next sender, until Claude takes the command.
         pane.__tgTyped = Date.now()
         return { ok: true, tab: titleOf(pane), typed }
@@ -3306,7 +3306,7 @@ function install (injector) {
         keepSleepTitle(pane)
         queueRow(pane)
         // The internal path for /exit; tab-cmd's public commands stay /compact and /rename.
-        await inbox.typeIn(pane, '/exit')
+        await inbox.typeIn(pane, '/exit', { submitted: () => !inBox(screenOf(pane, 15), '/exit') })
         pane.__tgTyped = Date.now()
         startupChecks(pane)
         // Claude did not exit (a prompt in between): the tab stays awake.
