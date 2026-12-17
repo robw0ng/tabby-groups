@@ -21,7 +21,7 @@ const os = require('os')
 const path = require('path')
 
 process.env.CLAUDE_CONFIG_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-inbox-'))
-const { createInbox, inboxDir, NUDGE, whyNotReady, emptyPrompt, inBox } = require('./inbox')
+const { createInbox, inboxDir, NUDGE, whyNotReady, emptyPrompt, inBox, notAtPrompt } = require('./inbox')
 const id = '11111111-2222-3333-4444-555555555555'
 const wait = ms => new Promise(r => setTimeout(r, ms))
 
@@ -55,6 +55,18 @@ const wait = ms => new Promise(r => setTimeout(r, ms))
     assert.match(whyNotReady(p({ state: 'waiting' }, { __tgTyped: now - 1000 }), now), /typed in/)
     assert.strictEqual(whyNotReady(p({ state: 'waiting' }, { __tgTyped: now - 5000 }), now, idle), null, 'typing stopped a while ago')
 }
+
+// Wake types the resume only onto a bare shell prompt. The vetty tab's line: someone's unsent text, so no.
+assert.strictEqual(notAtPrompt(['Resume this session with:', 'PS C:\\vetty> '], 'pwsh'), null)
+assert.strictEqual(notAtPrompt(['me@box:~/repo$ '], 'bash'), null)
+assert.strictEqual(notAtPrompt(['C:\\repo>'], 'cmd'), null)
+// Inside PowerShell, an ssh session or a REPL is not its prompt; elsewhere ">" (a REPL's) never counts.
+assert.match(notAtPrompt(['me@server:~$ '], 'pwsh'), /bare shell prompt/, 'ssh from pwsh')
+assert.match(notAtPrompt(['> '], 'pwsh'), /bare shell prompt/, 'node REPL in pwsh')
+assert.match(notAtPrompt(['>>> '], 'bash'), /bare shell prompt/, 'python REPL in bash')
+assert.match(notAtPrompt(['PS C:\\vetty> heads up I forgot about the vendor recommender for the lock trades feature. going to dig into what that means for this and'], 'pwsh'), /bare shell prompt/)
+assert.match(notAtPrompt(['  Local: http://localhost:3000'], 'pwsh'), /bare shell prompt/, 'a server running')
+assert.match(notAtPrompt(null), /bare shell prompt/, 'no screen')
 
 function pane (state, extra = {}) {
     const p = { sent: [], sendInput (d) { this.sent.push(d) }, __tgInfo: { kind: 'claude', sessionId: id, agent: { state, ...extra } } }

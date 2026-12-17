@@ -217,4 +217,16 @@ function whyNotReady (pane, now = Date.now(), screen) {
                         : !empty ? 'does not show an empty input box (a menu or text is open there)' : null
 }
 
-module.exports = { createInbox, inboxDir, NUDGE, whyNotReady, emptyPrompt, inBox }
+/**
+ * Why a shell's screen (its last lines) is not at a bare prompt, or null when it is: its own prompt, nothing typed after
+ * it. `kind`: the shell (processes.js SHELLS). PowerShell's "PS <folder>>" and cmd's "C:\…>" are matched whole, so a
+ * REPL ("> ", ">>> ") or an ssh session ("$") running in them never passes; another shell ends in "$", "#", "%", "❯"
+ * or "λ" (not ">", a REPL's).
+ */
+function notAtPrompt (screen, kind) {
+    const last = (screen ?? []).at(-1) ?? ''
+    const prompt = kind === 'pwsh' || kind === 'powershell' ? /^PS [^>]*>\s*$/ : kind === 'cmd' ? /^[A-Za-z]:\\[^>]*>\s*$/ : /[$#%❯λ]\s*$/
+    return prompt.test(last) ? null : 'is not at a bare shell prompt (text typed there and not sent, or a program running)'
+}
+
+module.exports = { createInbox, inboxDir, NUDGE, whyNotReady, emptyPrompt, inBox, notAtPrompt }

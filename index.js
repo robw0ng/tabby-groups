@@ -7,7 +7,7 @@ const { resumeCommand } = require('./resume')
 const { SHELLS, APPS, CLAUDE_TITLE, shellOf, claudeSessionId, processList, osCwd, promptCwd, taskShells } = require('./processes')
 const { createButtons } = require('./buttons')
 const { createAgent, isBlocked, idleFor } = require('./agent')
-const { createInbox, whyNotReady, emptyPrompt, inBox } = require('./inbox')
+const { createInbox, whyNotReady, emptyPrompt, inBox, notAtPrompt } = require('./inbox')
 const { createTooltip } = require('./tooltip')
 const { renderSettings } = require('./settings')
 const { createWindows } = require('./windows')
@@ -2145,7 +2145,7 @@ function install (injector) {
         const claudeByTitle = !procs.length && CLAUDE_TITLE.test(term.title ?? '')
         info.kind = user?.kind ?? app ?? (claudeByTitle ? 'claude' : null) ?? shell ?? profileKind(term)
         const sleep = term.__tgSleep
-        if (sleep && procs.length && (info.kind === 'claude' ? sleep.waking : sleep.exiting)) {
+        if (sleep && procs.length && (info.kind === 'claude' ? !sleep.exiting : sleep.exiting)) {
             if (info.kind === 'claude') {
                 // Claude names its tab again, unless the user renamed it meanwhile.
                 if (sleep.ownTitle && term.customTitle === sleep.title) {
@@ -3047,7 +3047,7 @@ function install (injector) {
         }
         const tab = app.getParentTab(inner) ?? inner
         if (was) {
-            backToPrevious(tab, inner, was)
+            startInBackground(tab, inner, was)
         }
         if (title) {
             tab.setCustomTitle(title)
@@ -3064,13 +3064,44 @@ function install (injector) {
     }
 
     /*
-     * A background open: Tabby makes every new tab the active one, and starts a terminal only once it has had focus (a
-     * restored tab waits until it is first shown). So the new tab stays shown until its terminal is ready, and then the
-     * user is back on the tab they were on, unless they picked another one meanwhile. Keys typed in that moment go to the
-     * new tab. A terminal not ready in 10 s keeps its tab shown: switching away then would leave it never started.
+     * A background open: Tabby makes every new tab the active one, and starts a terminal only once it has had focus.
+     * The user's tab is selected again at once and the new terminal started unseen (startInBackground); only if that
+     * fails is the new tab shown until its terminal is ready, as before (backToPrevious).
      */
     let backgroundOpens = 0
     let homeTab = null
+    /*
+     * A background open: Tabby selected the new tab as it added it; the user's tab is selected again at once, in the same
+     * turn, so nothing of the new tab is drawn. Its terminal starts from a focus event, as a restored tab's does
+     * (startUnseen). If it does not start that way, the tab is shown until it does, as before (backToPrevious).
+     */
+    async function startInBackground (tab, inner, was) {
+        if (app.tabs.includes(was) && top(app.activeTab) === tab) {
+            notUserSelect = Date.now()
+            app.selectTab(was)
+        }
+        await startUnseen([inner], 5000)
+        if (!disposed && !inner.frontendIsReady && !inner.session && app.tabs.includes(tab) && top(app.activeTab) === top(was)) {
+            app.selectTab(tab)
+            backToPrevious(tab, inner, was)
+        }
+    }
+    /** Starts the terminals of panes not on screen: a focus event each, with the keyboard focus kept on the user's tab. */
+    async function startUnseen (panes, ms) {
+        const guard = e => {
+            if (panes.some(p => p.content?.nativeElement?.contains(e.target))) {
+                const frontend = (app.activeTab?.getFocusedTab?.() ?? app.activeTab)?.frontend
+                frontend ? frontend.focus() : e.target.blur?.()
+            }
+        }
+        document.addEventListener('focusin', guard, true)
+        try {
+            panes.forEach(p => p.emitFocused?.())
+            await untilTrue(() => panes.every(p => p.frontendIsReady || p.session), ms)
+        } finally {
+            document.removeEventListener('focusin', guard, true)
+        }
+    }
     async function backToPrevious (tab, inner, was) {
         const until = Date.now() + 10000
         while (!inner.frontendIsReady && !inner.session && Date.now() < until && !disposed) {
@@ -3180,9 +3211,10 @@ function install (injector) {
         }
         await inbox.deliver(pane, text, id)
         const tab = titleOf(pane)
-        // A pane not shown since the restart has no shell yet: it wakes when the user selects it.
-        if (!pane.session) {
-            return { ok: true, tab, via: 'queued', why: 'it has not been shown since Tabby started, so it wakes when selected' }
+        // At a prompt that would not take the resume (unsent text, a program running): it stays asleep, and says so.
+        const stays = pane.session && !pane.__tgSleep.waking && notAtPrompt(screenOf(pane, 3), pane.__tgInfo?.kind)
+        if (stays) {
+            return { ok: true, tab, via: 'queued', why: `it stays asleep: it ${stays}` }
         }
         if (!pane.__tgSleep.waking) {
             ;(async () => {
@@ -3339,28 +3371,30 @@ function install (injector) {
         if (!sleep || sleep.exiting || sleep.waking) {
             return !sleep ? 'is not asleep' : sleep.waking ? 'is waking' : 'is still exiting'
         }
-        // Selected: Tabby starts a restored pane's shell once it is shown, which takes a moment.
-        if (!pane.session && selected) {
-            await untilTrue(() => pane.session, 15000)
-        }
-        if (!pane.session) {
-            return selected ? 'did not start its shell' : 'has not been shown since Tabby started: select it to wake it'
-        }
         sleep.waking = true
         queueRow(pane)
+        // A restored pane starts its shell once shown: selected, it is; otherwise it starts unseen.
+        if (!pane.session) {
+            selected ? await untilTrue(() => pane.session, 15000) : await startUnseen([pane], 15000)
+        }
+        if (!pane.session) {
+            sleep.waking = false
+            queueRow(pane)
+            return 'did not start its shell'
+        }
         await shellReady(pane)
         if (disposed || pane._destroyCalled) {
             return 'closed'
         }
         await inspect(pane)
-        // Claude runs again already (started by hand): inspect has cleared the marker. Anything else running under the
-        // shell (a server, ssh) must not get the command; the processes tell, not the kind (a title rule can set that).
-        const procs = await processList(await pane.session.pty?.getPID()).catch(() => [])
-        const running = procs.slice(1).some(p => !SHELLS[p.name] && !/^conhost(\.exe)?$/i.test(p.name))
-        if (pane.__tgSleep === sleep && (!procs.length || running)) {
+        // Claude runs again already (started by hand): inspect has cleared the marker. The resume goes only onto a bare
+        // shell prompt: text someone typed there and did not send would run with it, and a program running there (a
+        // server, ssh) would take it as input. The screen tells (a background process the shell left does not matter).
+        const reason = pane.__tgSleep === sleep && notAtPrompt(screenOf(pane, 3), pane.__tgInfo?.kind)
+        if (reason) {
             sleep.waking = false
             queueRow(pane)
-            return 'runs something else in its shell'
+            return reason
         }
         if (pane.__tgSleep === sleep) {
             await inbox.typeIn(pane, sleep.resume)
