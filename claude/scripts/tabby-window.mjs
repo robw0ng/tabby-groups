@@ -33,7 +33,7 @@ export async function evaluateIn (page, expression) {
 }
 
 /** `start` and its ancestors' pids. */
-function ancestors (start) {
+export function ancestors (start) {
   const parent = new Map();
   try {
     const text = process.platform === 'win32'

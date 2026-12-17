@@ -4,7 +4,9 @@
 //   (opens in the background: the user stays on their tab; --focus switches them to the new one)
 //   node tabby.mjs open --name <n> --dir <folder> [--run "<command>"] (--after | --before) <tab> [--focus] [--port 9222]
 //   (the new tab goes right after or before that tab, in its group; a --group given too must be that tab's group)
-//   node tabby.mjs list [--port 9222]
+//   node tabby.mjs list [--caller-pid <pid>] [--port 9222]   (with --caller-pid: "caller": the tab that runs that
+//   process, { tab, group, path, depth }, or null)
+//   node tabby.mjs delete-group --group <name|path> [--port 9222]   (only a group with no tab in it or its subgroups)
 //   node tabby.mjs move --tab <number|title> (--group <g> [--parent <p>] | --none) [--port 9222]
 //   node tabby.mjs move --tab <number|title> (--before | --after) <number|title> [--port 9222]   (right before or after that
 //   tab, in its group, as a drop in the side bar does)
@@ -20,15 +22,15 @@
 // It drives Tabby's own Angular services (AppService, ProfilesService), an internal API: re-test after a Tabby update.
 // With several Tabby windows, it acts on the window whose tab runs the caller (--caller-pid <pid>, default this process),
 // else the focused one; the JSON's "window" is { index, count, by: only|caller|focused|first }.
-import { callerPage, pageWithTab } from './tabby-window.mjs';
+import { callerPage, pageWithTab, ancestors } from './tabby-window.mjs';
 const args = process.argv.slice(2);
 const cmd = args[0];
 const opt = (k, d) => { const i = args.indexOf('--' + k); return i > 0 ? args[i + 1] : d; };
 const flag = (k) => args.includes('--' + k);
 const port = opt('port', '9222');
 
-if (!['open', 'list', 'move'].includes(cmd)) {
-  console.error('tabby: usage: node tabby.mjs open|list|move … (see the top of this file)');
+if (!['open', 'list', 'move', 'delete-group'].includes(cmd)) {
+  console.error('tabby: usage: node tabby.mjs open|list|move|delete-group … (see the top of this file)');
   process.exit(1);
 }
 const closed = () => {
@@ -173,8 +175,39 @@ const open = async (app, profiles, groupOf, o) => {
   return { tab: tab.customTitle, color, index: app.tabs.indexOf(tab), groupSize: mine.length + 1 };
 };
 
-const list = async (app, profiles, groupOf) =>
-  window.__tabbyGroups?.version >= 1 ? { plugin: true, groups: window.__tabbyGroups.list() } : app.tabs.map((t, i) => ({ index: i, group: groupOf(t), title: t.customTitle || t.title, color: t.color }));
+const list = async (app, profiles, groupOf, o) => {
+  const tg = window.__tabbyGroups;
+  if (!(tg?.version >= 1)) return app.tabs.map((t, i) => ({ index: i, group: groupOf(t), title: t.customTitle || t.title, color: t.color }));
+  const groups = tg.list();
+  if (!o.callerPids) return { plugin: true, groups };
+  // The tab whose shell is the caller or one of its parents (as callerPage finds the window).
+  let caller = null;
+  for (const tab of app.tabs) {
+    for (const pane of tab.getAllTabs?.() ?? [tab]) {
+      const pid = await pane.session?.pty?.getPID?.();
+      if (pid && o.callerPids.includes(pid)) {
+        const g = groups.find((x) => x.id === tab.__tg) ?? null;
+        caller = { tab: tab.customTitle || tab.title || '', group: g?.name ?? null, path: g?.path ?? null, depth: g ? g.path.split('/').length : 0 };
+      }
+    }
+  }
+  return { plugin: true, groups, caller };
+};
+
+// An empty group: deleted with its (empty) subgroups; refused while any tab is in it or under it.
+const deleteGroup = async (app, profiles, groupOf, o) => {
+  const tg = window.__tabbyGroups;
+  if (!(tg?.version >= 1)) throw new Error('delete-group needs the tabby-groups Tabby plugin');
+  const all = tg.list();
+  const named = all.filter((x) => x.name === o.group);
+  if (!all.some((x) => x.path === o.group || x.id === o.group) && named.length > 1) throw new Error(`"${o.group}" names ${named.length} groups; give its path, e.g. "${named[0].path}"`);
+  const g = all.find((x) => x.path === o.group || x.id === o.group) ?? named[0];
+  if (!g) throw new Error(`no group "${o.group}"`);
+  const under = tg.list().filter((x) => x.path === g.path || x.path.startsWith(g.path + '/')).reduce((n, x) => n + x.tabs.length, 0);
+  if (under) throw new Error(`"${g.path}" still has ${under} tab${under === 1 ? '' : 's'} in it or its subgroups`);
+  if (!tg.deleteGroup(g.id)) throw new Error(`"${g.path}" was not deleted`);
+  return { deleted: g.path };
+};
 
 // --tab (and --before / --after): see findTab.
 const move = async (app, profiles, groupOf, o) => {
@@ -202,14 +235,16 @@ const move = async (app, profiles, groupOf, o) => {
   return { tab: title(tab), group: tg.list().find((g) => g.id === tab.__tg)?.path ?? null, index: app.tabs.indexOf(tab) };
 };
 
-const input = { group: opt('group'), name: opt('name'), dir: opt('dir'), file: opt('file'), app: opt('app', 'shell'), run: opt('run'), parent: opt('parent'), tab: opt('tab'), none: flag('none'), window: opt('window'), focus: flag('focus'), before: opt('before'), after: opt('after') };
+const callerPid = opt('caller-pid');
+const input = { callerPids: cmd === 'list' && callerPid ? [...ancestors(Number(callerPid))] : null, group: opt('group'), name: opt('name'), dir: opt('dir'), file: opt('file'), app: opt('app', 'shell'), run: opt('run'), parent: opt('parent'), tab: opt('tab'), none: flag('none'), window: opt('window'), focus: flag('focus'), before: opt('before'), after: opt('after') };
+if (cmd === 'delete-group' && !input.group) { console.error('tabby: delete-group needs --group'); process.exit(1); }
 if (input.before && input.after) { console.error('tabby: --before or --after, not both'); process.exit(1); }
 // One place per command: a mix would silently drop one of them.
 if (cmd === 'move' && [input.group, input.none, input.window, input.before ?? input.after].filter(Boolean).length > 1) { console.error('tabby: move takes one of --group, --none, --window, --before, --after'); process.exit(1); }
 if (cmd === 'open' && (input.before || input.after) && input.parent) { console.error('tabby: open --after/--before takes that tab\'s group; leave out --parent'); process.exit(1); }
 if (cmd === 'open' && (!input.name || (!input.group && !input.before && !input.after))) { console.error('tabby: open needs --name and --group (or --after/--before)'); process.exit(1); }
 if (cmd === 'move' && (!input.tab || (!input.group && !input.none && !input.window && !input.before && !input.after))) { console.error('tabby: move needs --tab and --group, --none, --window, --before or --after'); process.exit(1); }
-const r = await evaluate(inTabby({ open, list, move }[cmd], input));
+const r = await evaluate(inTabby({ open, list, move, 'delete-group': deleteGroup }[cmd], input));
 if (!r.result) unknown('DevTools error: ' + (r.error?.message ?? JSON.stringify(r)));
 if (r.result.exceptionDetails) {
   console.error('tabby: ' + (r.result.exceptionDetails.exception?.description ?? JSON.stringify(r.result.exceptionDetails)).split('\n')[0].replace(/^Error: /, ''));

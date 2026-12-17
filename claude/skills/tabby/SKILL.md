@@ -21,6 +21,8 @@ node <plugin>/scripts/tabby.mjs list
 
 Each group has `id`, `name`, `path` (for example `tooling/owners`), `parent` (the parent's name), `parentId`, `color`, `collapsed`, `pinned`, `tabs` (`title`, 0-based `index`), and `needsYou` / `busy` counts of Claude Code tabs. A tab's number in the side bar is `index + 1`.
 
+`list --caller-pid <pid>` also returns `caller`: the tab that runs that process (yours: pass your shell's pid), as `{ tab, group, path, depth }` (`group` and `path` null outside a group, `depth` 0), or `null` when no tab runs it. A launcher uses it to put new tabs under its own group.
+
 ## Open a tab in a group
 
 ```sh
@@ -55,6 +57,14 @@ node <plugin>/scripts/tabby.mjs move --tab <number|title> --after <number|title>
 `--before` / `--after` put the tab right before or after the other tab, in that tab's group (it joins it, or leaves its own), as a drop in the side bar does: pinned tabs and subgroups keep their order rules there.
 
 `--window` moves the tab to Tabby window `n` (oldest window first) or to a new window, with its shell and any Claude still running, and with its group. A title is found in any window. JSON `movedTo` is the window number.
+
+## Delete an empty group
+
+```sh
+node <plugin>/scripts/tabby.mjs delete-group --group "<name or path>"
+```
+
+Empty groups stay where they are until deleted (the user keeps some on purpose). This refuses while any tab is in the group or its subgroups. A launcher or orchestrator deletes the empty groups it made itself once their tabs are gone (closed, or moved out); it never deletes a group it did not make.
 
 ## Run code inside Tabby
 
@@ -91,7 +101,7 @@ node <plugin>/scripts/tab-say.mjs "<its tab title>" "read <file>"
 
 A Claude tab gets it through its inbox, never typed over the user: the tabby-groups Claude plugin's hook hands it over as context at that Claude's next step, and an idle one gets a short `[tabby inbox]` prompt once nobody is typing there and its input box is empty (`tab-say: in the inbox of …`). A Claude waiting on a question or a permission sees it only after the user answers. Any other tab, or a Claude whose session is not known yet, has it typed in with Enter, without focusing it (`typed into …`). A message from the inbox is a peer session's, not the user's. Exit 1 means refused (no match, more than one match, a tab not opened yet, or your own tab): report the reason on stderr and do not retry with a looser title. When several tabs match, the reason lists each as `#<n> <title>`: if the one meant is clear (the user named it, or only one fits), send to `"#<n>"`, the side-bar number; otherwise ask the user which. Only wake a tab the user or the coordinating session named.
 
-A sleeping Claude tab (💤, see below) is woken by the message: it goes into that session's inbox, the tab resumes, and the Claude takes the message once it is up (`tab-say: woke "…"; message queued`, at once, without waiting for it). A tab not shown since Tabby started wakes only when the user selects it (`… is asleep; message queued`). A sleeping session is not on the Claude Code peer list, so a peer message (SendMessage) cannot reach it: use `tab-say` for a sleeping tab.
+A sleeping Claude tab (💤, see below) is woken by the message: it goes into that session's inbox, the tab resumes, and the Claude takes the message once it is up (`tab-say: woke "…"; message queued`, at once, without waiting for it). A tab not shown since Tabby started wakes too, without coming into view. The resume is typed only onto a bare shell prompt: if someone left unsent text at that prompt, or a program runs there, the tab stays asleep (the message waits in its inbox). A sleeping session is not on the Claude Code peer list, so a peer message (SendMessage) cannot reach it: use `tab-say` for a sleeping tab.
 
 ## Compact, rename, sleep or wake another Claude
 
