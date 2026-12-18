@@ -13,7 +13,7 @@ const { renderSettings } = require('./settings')
 const { createWindows } = require('./windows')
 const { pickerItems, showPicker } = require('./picker')
 const { chainIn, panelOf, unitsOf, emptyIndex, groupOrder, trackSlots, follow, focusAfterClose, dropIndex, atOwnHeader, emptyDrop, placeInOrder } = require('./places')
-const { newId, childNamed, uniqueName, pathOf, resolve, loadSaved, restorePath, matchLayout } = require('./scope')
+const { newId, childNamed, uniqueName, pathOf, resolve, loadSaved, restorePath, matchLayout, emptyUnder } = require('./scope')
 const { findCode, smallMenu, groupMenu } = require('./tabmenu')
 
 function install (injector) {
@@ -266,14 +266,15 @@ function install (injector) {
         if (!g || subtree(name).length) {
             return false
         }
-        for (const c of [...groups.values()]) {
-            if (chainOf(c.id).includes(g)) {
-                groups.delete(c.id)
-                marks.delete(c)
-            }
+        removeGroups(emptyUnder(groups, g.id))
+        return true
+    }
+    function removeGroups (gs) {
+        for (const c of gs) {
+            groups.delete(c.id)
+            marks.delete(c)
         }
         changed()
-        return true
     }
 
     /**
@@ -341,8 +342,13 @@ function install (injector) {
         for (const t of tabs.filter(t => app.tabs.includes(t) && inGroup(t, g.id))) {
             await app.closeTab(t, false, true)
         }
-        // A tab that stayed open, or came in meanwhile, keeps its group.
-        return groups.get(g.id) === g && deleteGroup(g.id)
+        // Every group under it goes too; a tab that stayed open (pinned and kept, a cancelled prompt), or came in
+        // meanwhile, keeps its group and the groups above it, in place.
+        if (groups.get(g.id) !== g) {
+            return false
+        }
+        removeGroups(emptyUnder(groups, g.id, id => subtree(id).length > 0))
+        return !groups.has(g.id)
     }
 
     /** A new empty group (a subgroup of `parent` when given) after `slot` units of its panel, named "Group N" and open for renaming. */

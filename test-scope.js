@@ -2,7 +2,7 @@
 // by name (scope.js), with no Tabby. TG_REAL_STATE=<file> also migrates a copy of real saved state (see the end).
 const assert = require('assert')
 const fs = require('fs')
-const { uniqueName, pathOf, resolve, loadSaved, restorePath, childNamed, matchLayout } = require('./scope')
+const { uniqueName, pathOf, resolve, loadSaved, restorePath, childNamed, matchLayout, emptyUnder } = require('./scope')
 
 const mk = (...gs) => new Map(gs.map(g => [g.id, { parent: null, color: null, ...g }]))
 
@@ -74,6 +74,20 @@ assert.strictEqual(childNamed(groups, a.parent, 'owners'), a)
     assert.deepStrictEqual(pairs.map(([i, e]) => [i, e.title]), [[0, 'old title'], [1, 'api'], [3, 'api']])
     assert.deepStrictEqual(matchLayout(null, open), [], 'no backup')
     assert.deepStrictEqual(matchLayout([{ title: 't', cwd: '', path: p }], [{ title: 'u', cwd: '' }]), [], 'no folder: title only')
+}
+
+// Close group: the group and every subgroup at any depth, worked out before any is removed (the parent comes first in
+// the Map here, as it does when made first); a subgroup with a tab still in it stays, with the groups above it.
+{
+    const gs = mk({ id: 'G', name: 'G' }, { id: 'A', name: 'A', parent: 'G' }, { id: 'A1', name: 'A1', parent: 'A' }, { id: 'B', name: 'B', parent: 'G' }, { id: 'X', name: 'X' })
+    const ids = r => r.map(g => g.id).sort()
+    assert.deepStrictEqual(ids(emptyUnder(gs, 'G')), ['A', 'A1', 'B', 'G'], 'the whole subtree, not the sibling X')
+    // A1 keeps a tab that would not close: A1, A and G stay; B goes.
+    const kept = new Set(['A1', 'A', 'G'])
+    assert.deepStrictEqual(ids(emptyUnder(gs, 'G', id => kept.has(id))), ['B'])
+    // Removing them in order leaves no subgroup behind at the top level.
+    for (const g of emptyUnder(gs, 'G')) gs.delete(g.id)
+    assert.deepStrictEqual([...gs.keys()], ['X'])
 }
 
 // TG_REAL_STATE: a read-only copy of a Tabby's saved groups, as { emptyGroups, paths: [token.tabbyGroup | null],

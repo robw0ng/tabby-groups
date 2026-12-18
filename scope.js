@@ -123,4 +123,14 @@ function matchLayout (saved, open) {
     return pairs.sort((a, b) => a[0] - b[0])
 }
 
-module.exports = { newId, childNamed, uniqueName, pathOf, resolve, loadSaved, restorePath, matchLayout }
+/**
+ * The groups to remove with group `id`: it and every group under it, at any depth, that has no tab under it
+ * (`hasTabs(groupId)`: a tab in it or below). Worked out before any is removed: removing a parent first would cut its
+ * subgroups' chains, and they would stay behind at the top level. A group with a tab still under it stays, and so do
+ * the groups above it, so that tab keeps its place.
+ */
+function emptyUnder (groups, id, hasTabs = () => false) {
+    return [...groups.values()].filter(g => chainIn(groups, g.id).some(a => a.id === id) && !hasTabs(g.id))
+}
+
+module.exports = { newId, childNamed, uniqueName, pathOf, resolve, loadSaved, restorePath, matchLayout, emptyUnder }
