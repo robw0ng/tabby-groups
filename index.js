@@ -2553,7 +2553,6 @@ function install (injector) {
             render()
         })),
     ]
-    render()
 
     /*
      * Drag and drop in the side bar, iPhone-folder style. Tabby's drag list reorders live, so a tab never stays under the
@@ -3548,7 +3547,27 @@ function install (injector) {
             return pid === null && parent != null && parent !== '' ? false : setParent(id, pid)
         }),
     }
-    window.__tabbyGroups = { version: 1, ...api, removeTab, setTabPinned, list, drop, markSeen, icons, buttons: buttonBar.list, reload, dispose, tabText, say, slash, sleep: (ref, opts) => sleepApi(ref, false, opts), wake: (ref, opts) => sleepApi(ref, true, opts),
+    /**
+     * For a state that looks stuck: per row, the plugin's record next to what the row shows, and the flags that hold
+     * redraws back. Read-only.
+     */
+    function debugStates () {
+        const rows = [...document.querySelectorAll('.tab-bar .tabs > tab-header')]
+        return {
+            editing, dragging, draggedGroup: draggedGroup?.name ?? null, renderQueued, rowsQueued, query, rowsMatchTabs: rows.length === app.tabs.length,
+            tabs: app.tabs.map((tab, i) => {
+                const agent = tab.__tgInfo?.agent ?? (tab.getFocusedTab?.() ?? tab.getAllTabs?.()[0] ?? tab).__tgInfo?.agent
+                const icon = rows[i]?.querySelector(':scope > .tg-icon')
+                return {
+                    n: i + 1, title: titleOf(tab), state: agent?.state ?? null, asking: agent?.asking?.kind ?? null, needsYou: !!agent?.needsYou,
+                    sleeping: panesOf(tab).some(p => p.__tgSleep),
+                    row: { busy: !!icon?.classList.contains('tg-busy'), ask: !!icon?.classList.contains('tg-ask'), needs: !!icon?.classList.contains('tg-needs'), sleeping: !!rows[i]?.classList.contains('tg-sleeping') },
+                }
+            }),
+        }
+    }
+
+    window.__tabbyGroups = { version: 1, ...api, debugStates, removeTab, setTabPinned, list, drop, markSeen, icons, buttons: buttonBar.list, reload, dispose, tabText, say, slash, sleep: (ref, opts) => sleepApi(ref, false, opts), wake: (ref, opts) => sleepApi(ref, true, opts),
         // For tabby-remote's talk between computers; its presence also says this copy refuses non-Claude tabs there.
         sayToClaude: (name, text) => say(name, text, { claudeOnly: true }), tabOf,
         placeAfter, move, windows: () => windowsApi.windows().map(({ n, me }) => ({ n, me })),
@@ -3559,6 +3578,10 @@ function install (injector) {
         delete window.__tgAfterReload
         setTimeout(() => buttonBar.reportReload(result), 500)
     }
+    // Last: render reads state declared all through install (the drag state, the veil). Called before those lines, it
+    // threw when the side bar already existed (an in-place reload), and the plugin stopped half-installed: rows never
+    // updated again and window.__tabbyGroups was never set.
+    render()
     return window.__tabbyGroups
 }
 
